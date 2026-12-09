@@ -9,8 +9,12 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -22,6 +26,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowForwardIos
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.LocalOffer
 import androidx.compose.material.icons.filled.Search
@@ -31,9 +36,12 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextRange
@@ -43,13 +51,16 @@ import androidx.compose.ui.text.input.OffsetMapping
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.input.TransformedText
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.roundToInt
 
 data class Note(val id: Long, val text: String, val updatedAt: Long, val pinned: Boolean) {
     fun tags(): List<String> = Regex("""#[\p{L}\p{N}_-]+""").findAll(text)
@@ -219,12 +230,12 @@ fun TagNoteApp(
     var tagToEdit by remember { mutableStateOf<String?>(null) }
     var tagName by remember { mutableStateOf("") }
     var savedStatus by remember { mutableStateOf("На устройстве") }
+    var notePendingDelete by remember { mutableStateOf<Note?>(null) }
 
     fun refresh() { notes = db.all() }
 
     LaunchedEffect(refreshKey) { refresh() }
 
-    // Автосохранение текста и статуса закрепления
     LaunchedEffect(editing, editorValue.text, editorPinned) {
         if (editing != null && editorValue.text.isNotBlank()) {
             savedStatus = "Сохранение…"
@@ -247,6 +258,40 @@ fun TagNoteApp(
         editorId = null
         editorPinned = false
         savedStatus = "На устройстве"
+    }
+
+    if (notePendingDelete != null) {
+        val target = notePendingDelete!!
+        AlertDialog(
+            onDismissRequest = { notePendingDelete = null },
+            title = { Text("удалить заметку?") },
+            text = {
+                Text(
+                    text = target.text,
+                    maxLines = 4,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    db.delete(target.id)
+                    if (editorId == target.id) {
+                        editing = null
+                        editorId = null
+                        editorPinned = false
+                    }
+                    notePendingDelete = null
+                    refresh()
+                }) {
+                    Text("Удалить", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { notePendingDelete = null }) {
+                    Text("Отмена")
+                }
+            }
+        )
     }
 
     if (tagToEdit != null) {
@@ -303,6 +348,10 @@ fun TagNoteApp(
 
     val allKnownTags = remember(notes) { notes.flatMap { it.tags() }.distinct().sorted() }
 
+    BackHandler(enabled = editing == null && !showTags && selectedTag != null) {
+        selectedTag = null
+    }
+
     BackHandler(enabled = showTags) { showTags = false }
 
     if (editing != null) {
@@ -312,7 +361,6 @@ fun TagNoteApp(
             if (editorValue.text.isEmpty()) focusRequester.requestFocus()
         }
 
-        // Вычисляем незавершённый тег перед курсором для автодополнения как в Hashnote
         val cursor = editorValue.selection.start.coerceIn(0, editorValue.text.length)
         val textBeforeCursor = editorValue.text.substring(0, cursor)
         val activeTagMatch = Regex("""(?:^|\s)(#[\p{L}\p{N}_-]*)$""").find(textBeforeCursor)
@@ -385,7 +433,6 @@ fun TagNoteApp(
                 }
             )
 
-            // Панель быстрого автодополнения тегов над клавиатурой (фишка Hashnote)
             if (suggestions.isNotEmpty() && activePrefix != null) {
                 Row(
                     modifier = Modifier
@@ -571,45 +618,128 @@ fun TagNoteApp(
                     )
                 }
             } else {
-                LazyColumn {
+                LazyColumn(contentPadding = PaddingValues(bottom = 84.dp)) {
                     items(shown, key = { it.id }) { note ->
-                        Card(
-                            modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp).clickable {
+                        SwipeableNoteCard(
+                            note = note,
+                            onOpen = {
                                 editing = note
                                 editorValue = TextFieldValue(note.text, TextRange(note.text.length))
                                 editorId = note.id
                                 editorPinned = note.pinned
                                 savedStatus = "Сохранено"
                             },
-                            shape = RoundedCornerShape(18.dp),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-                        ) {
-                            Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 12.dp)) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(
-                                        text = highlightHashtags(note.text, MaterialTheme.colorScheme.primary),
-                                        modifier = Modifier.weight(1f),
-                                        style = MaterialTheme.typography.bodyLarge
-                                    )
-                                    IconButton(onClick = { db.setPinned(note.id, !note.pinned); refresh() }) {
-                                        Icon(
-                                            if (note.pinned) Icons.Default.Star else Icons.Default.StarBorder,
-                                            contentDescription = if (note.pinned) "Открепить" else "Закрепить",
-                                            tint = if (note.pinned) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                }
-                                Spacer(Modifier.height(5.dp))
-                                Text(
-                                    SimpleDateFormat("d MMM, HH:mm", Locale("ru")).format(Date(note.updatedAt)),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
+                            onTogglePin = {
+                                db.setPinned(note.id, !note.pinned)
+                                refresh()
+                            },
+                            onRequestDelete = {
+                                notePendingDelete = note
                             }
-                        }
+                        )
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SwipeableNoteCard(
+    note: Note,
+    onOpen: () -> Unit,
+    onTogglePin: () -> Unit,
+    onRequestDelete: () -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    val density = LocalDensity.current
+    val maxSlidePx = with(density) { 96.dp.toPx() }
+    val triggerPx = with(density) { 64.dp.toPx() }
+    val offsetX = remember(note.id) { Animatable(0f) }
+    val cardShape = RoundedCornerShape(18.dp)
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 6.dp)
+            .clip(cardShape)
+            .background(MaterialTheme.colorScheme.errorContainer)
+    ) {
+        Row(
+            modifier = Modifier
+                .align(Alignment.CenterStart)
+                .padding(start = 20.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = Icons.Default.Delete,
+                contentDescription = "Удалить",
+                tint = MaterialTheme.colorScheme.onErrorContainer
+            )
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = "Удалить",
+                color = MaterialTheme.colorScheme.onErrorContainer,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
+
+        Card(
+            modifier = Modifier
+                .fillMaxWidth()
+                .offset { IntOffset(offsetX.value.roundToInt(), 0) }
+                .pointerInput(note.id) {
+                    detectHorizontalDragGestures(
+                        onDragEnd = {
+                            val shouldPrompt = offsetX.value >= triggerPx
+                            scope.launch {
+                                offsetX.animateTo(0f, animationSpec = tween(durationMillis = 180))
+                            }
+                            if (shouldPrompt) {
+                                onRequestDelete()
+                            }
+                        },
+                        onDragCancel = {
+                            scope.launch {
+                                offsetX.animateTo(0f, animationSpec = tween(durationMillis = 180))
+                            }
+                        },
+                        onHorizontalDrag = { change, dragAmount ->
+                            change.consume()
+                            val next = (offsetX.value + dragAmount).coerceIn(0f, maxSlidePx)
+                            scope.launch {
+                                offsetX.snapTo(next)
+                            }
+                        }
+                    )
+                }
+                .clickable { onOpen() },
+            shape = cardShape,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+        ) {
+            Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 12.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = highlightHashtags(note.text, MaterialTheme.colorScheme.primary),
+                        modifier = Modifier.weight(1f),
+                        style = MaterialTheme.typography.bodyLarge
+                    )
+                    IconButton(onClick = onTogglePin) {
+                        Icon(
+                            if (note.pinned) Icons.Default.Star else Icons.Default.StarBorder,
+                            contentDescription = if (note.pinned) "Открепить" else "Закрепить",
+                            tint = if (note.pinned) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                Spacer(Modifier.height(5.dp))
+                Text(
+                    SimpleDateFormat("d MMM, HH:mm", Locale("ru")).format(Date(note.updatedAt)),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
         }
     }
