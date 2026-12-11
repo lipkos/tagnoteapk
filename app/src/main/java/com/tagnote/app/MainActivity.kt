@@ -2268,8 +2268,15 @@ fun TagNoteApp(
                 .imePadding()
                 .padding(horizontal = 18.dp, vertical = 10.dp)
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                TextButton(onClick = { closeEditor() }) { Text("Готово", color = primaryTextColor) }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f))
+                    .padding(horizontal = 4.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TextButton(onClick = { closeEditor() }) { Text("Готово", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold) }
                 Spacer(Modifier.weight(1f))
                 Text(
                     savedStatus,
@@ -2497,6 +2504,7 @@ fun TagNoteApp(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
+                    .padding(horizontal = 4.dp, vertical = 10.dp)
                     .focusRequester(focusRequester),
                 textStyle = MaterialTheme.typography.bodyLarge.copy(color = primaryTextColor),
                 cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
@@ -2529,8 +2537,8 @@ fun TagNoteApp(
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState())
-                    .padding(top = 6.dp, bottom = 2.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    .padding(top = 10.dp, bottom = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 quickSnippets.forEach { (chipLabel, snippet) ->
@@ -2904,7 +2912,7 @@ fun TagNoteApp(
                     )
                 }
             } else {
-                LazyColumn(contentPadding = PaddingValues(bottom = 84.dp)) {
+                LazyColumn(contentPadding = PaddingValues(top = 2.dp, bottom = 120.dp)) {
                     items(shown, key = { it.id }) { note ->
                         SwipeableNoteCard(
                             note = note,
@@ -3068,7 +3076,7 @@ private fun SwipeableNoteCard(
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 6.dp)
+            .padding(vertical = 7.dp)
             .clip(cardShape)
             .then(
                 if (isSwiping) Modifier.background(MaterialTheme.colorScheme.errorContainer)
@@ -3131,7 +3139,7 @@ private fun SwipeableNoteCard(
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
             colors = CardDefaults.cardColors(containerColor = cardContainerColor)
         ) {
-            Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 12.dp)) {
+            Column(Modifier.fillMaxWidth().padding(start = 17.dp, end = 9.dp, top = 13.dp, bottom = 13.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     ClickableHashtagText(
                         text = note.text.ifBlank { "Медиа-заметка" },
