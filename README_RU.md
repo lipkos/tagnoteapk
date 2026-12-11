@@ -1,5 +1,4 @@
-# TagNote 1.11
+# TagNote 1.12
 
-Исправлена ошибка компиляции Kotlin (`:app:compileDebugKotlin`):
-- Заменён значок `DeleteOutline` на надёжно поддерживаемый `Icons.Default.Delete`.
-- Защищён диапазон шкалы прогресса аудио (`0f..totalMs.coerceAtLeast(1).toFloat()`).
+Исправлена ошибка компиляции Kotlin:
+- Убран вызов `rememberLauncherForActivityResult` внутри `TagNoteApp` (заменён на `registerForActivityResult` в `MainActivity` по аналогии с остальными лаунчерами).

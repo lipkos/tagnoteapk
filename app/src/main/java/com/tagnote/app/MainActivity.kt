@@ -365,6 +365,11 @@ class MainActivity : ComponentActivity() {
     private var onWallpaperChangedCallback: (() -> Unit)? = null
     private var onAutoBackupUriSelectedCallback: ((Uri) -> Unit)? = null
     private var onNoteImagePickedCallback: ((String) -> Unit)? = null
+    private var onAudioPermissionResultCallback: ((Boolean) -> Unit)? = null
+
+    private val audioPermissionLauncher = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted: Boolean ->
+        onAudioPermissionResultCallback?.invoke(granted)
+    }
 
     private val exportLauncher = registerForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri: Uri? ->
         if (uri != null) {
@@ -537,6 +542,10 @@ class MainActivity : ComponentActivity() {
                             onNoteImagePickedCallback = callback
                             pickNoteImageLauncher.launch("image/*")
                         },
+                        onRequestAudioPermission = { callback ->
+                            onAudioPermissionResultCallback = callback
+                            audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                        },
                         autoBackupEnabled = autoBackupEnabled,
                         autoBackupFileName = autoBackupUriStr?.let { Uri.parse(it).lastPathSegment } ?: "Не выбран",
                         onToggleAutoBackup = { enabled ->
@@ -595,6 +604,7 @@ fun TagNoteApp(
     onPickWallpaper: () -> Unit,
     onClearWallpaper: () -> Unit,
     onPickNoteImage: ((String) -> Unit) -> Unit,
+    onRequestAudioPermission: ((Boolean) -> Unit) -> Unit,
     autoBackupEnabled: Boolean,
     autoBackupFileName: String,
     onToggleAutoBackup: (Boolean) -> Unit,
@@ -650,13 +660,7 @@ fun TagNoteApp(
     val primaryTextColor = if (dark) Color(0xFFF3F4F6) else MaterialTheme.colorScheme.onBackground
     val secondaryTextColor = if (dark) Color(0xFFD0D6E0) else MaterialTheme.colorScheme.onSurfaceVariant
 
-    val audioPermissionLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        if (!granted) {
-            Toast.makeText(context, "Нужно разрешение на микрофон для записи голоса", Toast.LENGTH_SHORT).show()
-        }
-    }
+
 
     fun stopPlayback() {
         try {
@@ -761,7 +765,11 @@ fun TagNoteApp(
 
     fun startVoiceRecording() {
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            onRequestAudioPermission { granted ->
+                if (!granted) {
+                    Toast.makeText(context, "Нужно разрешение на микрофон для записи голоса", Toast.LENGTH_SHORT).show()
+                }
+            }
             return
         }
         stopPlayback()
