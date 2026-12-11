@@ -25,6 +25,11 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -64,9 +69,11 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
@@ -1222,6 +1229,15 @@ fun TagNoteApp(
     var tagToEdit by remember { mutableStateOf<String?>(null) }
     var tagName by remember { mutableStateOf("") }
     var savedStatus by remember { mutableStateOf("На устройстве") }
+    var holidayMode by remember { mutableStateOf(false) }
+    var logoTapCount by remember { mutableIntStateOf(0) }
+    var lastLogoTapAt by remember { mutableLongStateOf(0L) }
+    val holidayTransition = rememberInfiniteTransition(label = "holiday-snow")
+    val snowPhase by holidayTransition.animateFloat(
+        initialValue = 0f, targetValue = 1f,
+        animationSpec = infiniteRepeatable(animation = tween(9000, easing = LinearEasing), repeatMode = RepeatMode.Restart),
+        label = "snow-phase"
+    )
     var notePendingDelete by remember { mutableStateOf<Note?>(null) }
 
     val primaryTextColor = if (dark) Color(0xFFF3F4F6) else MaterialTheme.colorScheme.onBackground
@@ -2198,6 +2214,19 @@ fun TagNoteApp(
                 .navigationBarsPadding()
                 .imePadding()
                 .padding(horizontal = 18.dp, vertical = 10.dp)
+                .drawWithContent {
+                    drawContent()
+                    if (holidayMode) {
+                        val w = size.width
+                        val h = size.height
+                        for (i in 0 until 44) {
+                            val x = ((i * 67f) % w)
+                            val speed = 0.55f + (i % 5) * 0.13f
+                            val y = ((snowPhase * h * speed + i * 53f) % h)
+                            drawCircle(Color.White.copy(alpha = 0.5f), 1.6f + (i % 3) * 0.6f, Offset(x, y))
+                        }
+                    }
+                }
         ) {
             Row(
                 modifier = Modifier
@@ -2209,13 +2238,8 @@ fun TagNoteApp(
             ) {
                 TextButton(onClick = { closeEditor() }) { Text("Готово", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold) }
                 Spacer(Modifier.weight(1f))
-                Text(
-                    savedStatus,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = secondaryTextColor
-                )
                 IconButton(
-                    modifier = Modifier.background(MaterialTheme.colorScheme.surface, RoundedCornerShape(12.dp)),
+                    modifier = Modifier.padding(horizontal = 4.dp).background(MaterialTheme.colorScheme.surface, RoundedCornerShape(12.dp)),
                     onClick = {
                     onPickNoteImage { newPath ->
                         if (newPath !in editorImagePaths) {
@@ -2230,7 +2254,7 @@ fun TagNoteApp(
                     )
                 }
                 IconButton(
-                    modifier = Modifier.background(MaterialTheme.colorScheme.surface, RoundedCornerShape(12.dp)),
+                    modifier = Modifier.padding(horizontal = 4.dp).background(MaterialTheme.colorScheme.surface, RoundedCornerShape(12.dp)),
                     onClick = { if (isRecording) stopVoiceRecording() else startVoiceRecording() }
                 ) {
                     Icon(
@@ -2240,7 +2264,7 @@ fun TagNoteApp(
                     )
                 }
                 IconButton(
-                    modifier = Modifier.background(MaterialTheme.colorScheme.surface, RoundedCornerShape(12.dp)),
+                    modifier = Modifier.padding(horizontal = 4.dp).background(MaterialTheme.colorScheme.surface, RoundedCornerShape(12.dp)),
                     onClick = { pickDateTimeForReminder() }
                 ) {
                     Icon(
@@ -2250,7 +2274,7 @@ fun TagNoteApp(
                     )
                 }
                 IconButton(
-                    modifier = Modifier.background(MaterialTheme.colorScheme.surface, RoundedCornerShape(12.dp)),
+                    modifier = Modifier.padding(horizontal = 4.dp).background(MaterialTheme.colorScheme.surface, RoundedCornerShape(12.dp)),
                     onClick = {
                     editorPinned = !editorPinned
                     if (editorId != null) {
@@ -2704,7 +2728,23 @@ fun TagNoteApp(
     // Главный экран ленты
     Scaffold(
         containerColor = Color.Transparent,
-        modifier = Modifier.statusBarsPadding().navigationBarsPadding(),
+        modifier = Modifier
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .drawWithContent {
+                drawContent()
+                if (holidayMode) {
+                    val w = size.width
+                    val h = size.height
+                    for (i in 0 until 58) {
+                        val x = ((i * 73f) % w)
+                        val speed = 0.55f + (i % 5) * 0.13f
+                        val y = ((snowPhase * h * speed + i * 47f) % h)
+                        val radius = 1.2f + (i % 4) * 0.65f
+                        drawCircle(Color.White.copy(alpha = 0.48f + (i % 3) * 0.12f), radius, Offset(x, y))
+                    }
+                }
+            },
         floatingActionButton = {
             FloatingActionButton(onClick = {
                 editing = Note(-1, "", System.currentTimeMillis(), false, null, emptyList(), null)
@@ -2733,6 +2773,18 @@ fun TagNoteApp(
                         modifier = Modifier
                             .size(34.dp)
                             .clip(RoundedCornerShape(10.dp))
+                            .pointerInput(Unit) {
+                                detectTapGestures(onTap = {
+                                    val now = System.currentTimeMillis()
+                                    logoTapCount = if (now - lastLogoTapAt <= 700L) logoTapCount + 1 else 1
+                                    lastLogoTapAt = now
+                                    if (logoTapCount >= 3) {
+                                        holidayMode = !holidayMode
+                                        logoTapCount = 0
+                                        Toast.makeText(context, if (holidayMode) "Праздничный режим включён ❄" else "Праздничный режим выключен", Toast.LENGTH_SHORT).show()
+                                    }
+                                })
+                            }
                     )
                     Spacer(Modifier.width(10.dp))
                     Text(
@@ -2856,6 +2908,7 @@ fun TagNoteApp(
                         SwipeableNoteCard(
                             note = note,
                             dark = dark,
+                            holidayMode = holidayMode,
                             primaryTextColor = primaryTextColor,
                             secondaryTextColor = secondaryTextColor,
                             playingAudioPath = playingAudioPath,
@@ -2978,6 +3031,7 @@ private fun ClickableHashtagText(
 private fun SwipeableNoteCard(
     note: Note,
     dark: Boolean,
+    holidayMode: Boolean = false,
     primaryTextColor: Color,
     secondaryTextColor: Color,
     playingAudioPath: String?,
@@ -3073,7 +3127,23 @@ private fun SwipeableNoteCard(
                         }
                     )
                 }
-                .clickable { onOpen() },
+                .clickable { onOpen() }
+                .drawWithContent {
+                    drawContent()
+                    if (holidayMode) {
+                        val bulbColors = listOf(Color(0xFFFF5B6E), Color(0xFFFFD166), Color(0xFF63E6BE), Color(0xFF74C0FC), Color(0xFFD0A2FF))
+                        val y = 4.dp.toPx()
+                        val left = 18.dp.toPx()
+                        val right = size.width - 18.dp.toPx()
+                        drawLine(Color(0xFF8A9B70).copy(alpha = 0.85f), Offset(left, y), Offset(right, y), strokeWidth = 1.5.dp.toPx())
+                        for (i in 0 until 9) {
+                            val x = left + (right - left) * i / 8f
+                            val color = bulbColors[i % bulbColors.size]
+                            drawCircle(color.copy(alpha = 0.22f), radius = 8.dp.toPx(), center = Offset(x, y + 3.dp.toPx()))
+                            drawCircle(color, radius = 3.dp.toPx(), center = Offset(x, y + 3.dp.toPx()))
+                        }
+                    }
+                },
             shape = cardShape,
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
             colors = CardDefaults.cardColors(containerColor = cardContainerColor)
