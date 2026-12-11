@@ -773,6 +773,7 @@ class MainActivity : ComponentActivity() {
 
                     TagNoteApp(
                         db = db,
+                        prefs = prefs,
                         quickNoteTriggerKey = quickNoteTriggerKey,
                         quickShadeEnabled = quickShadeEnabled,
                         onToggleQuickShade = { enabled ->
@@ -863,6 +864,7 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun TagNoteApp(
     db: NotesDb,
+    prefs: AppPrefs,
     quickNoteTriggerKey: Int,
     quickShadeEnabled: Boolean,
     onToggleQuickShade: (Boolean) -> Unit,
@@ -1372,15 +1374,20 @@ fun TagNoteApp(
     var newTagInput by remember { mutableStateOf("") }
 
     fun saveCustomTags(updated: List<String>) {
-        val clean = updated.map { it.trim().lowercase() }.filter { it.isNotEmpty() }.distinct().sorted()
+        val clean: List<String> = updated
+            .map { item: String -> item.trim().lowercase() }
+            .filter { item: String -> item.isNotEmpty() }
+            .distinct()
+            .sorted()
         customTags = clean
         prefs.customTags = clean
     }
 
     val allKnownTags = remember(notes, customTags) {
-        (notes.flatMap { it.tags() } + customTags)
-            .map { it.trim().lowercase() }
-            .filter { it.isNotEmpty() }
+        val combined: List<String> = notes.flatMap { n -> n.tags() } + customTags
+        combined
+            .map { tagStr: String -> tagStr.trim().lowercase() }
+            .filter { tagStr: String -> tagStr.isNotEmpty() }
             .distinct()
             .sorted()
     }
@@ -1442,11 +1449,17 @@ fun TagNoteApp(
             },
             confirmButton = {
                 TextButton(onClick = {
-                    val oldFull = tagToEdit!!
-                    val clean = tagName.trim().removePrefix("#").replace(Regex("""[^\p{L}\p{N}_-]"""), "")
-                    val newFull = clean.takeIf { it.isNotBlank() }?.let { "#${it.lowercase()}" }
+                    val oldFull: String = tagToEdit!!
+                    val clean: String = tagName.trim().removePrefix("#").replace(Regex("""[^\p{L}\p{N}_-]"""), "")
+                    val newFull: String? = if (clean.isNotBlank()) "#${clean.lowercase()}" else null
                     db.replaceTag(oldFull, newFull)
-                    val updatedCustom = customTags.filterNot { it == oldFull } + listOfNotNull(newFull)
+                    val updatedCustom = mutableListOf<String>()
+                    for (existing in customTags) {
+                        if (existing != oldFull) updatedCustom.add(existing)
+                    }
+                    if (newFull != null && newFull !in updatedCustom) {
+                        updatedCustom.add(newFull)
+                    }
                     saveCustomTags(updatedCustom)
                     tagToEdit = null
                     refresh(triggerBackup = true)

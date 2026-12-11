@@ -1,4 +1,5 @@
-# TagNote 1.17
+# TagNote 1.18
 
-Исправлена ошибка компиляции Kotlin в `MainActivity.kt`:
-- Объявления `customTags`, `saveCustomTags` и `allKnownTags` перенесены выше блока `if (tagToEdit != null)`, чтобы устранить обращение к переменным до их инициализации.
+Исправлены ошибки компиляции Kotlin в `MainActivity.kt`:
+- Параметр `prefs: AppPrefs` передан явно в `TagNoteApp`, поэтому `prefs` всегда доступен внутри композабла.
+- Убраны неоднозначности вывода типов (`Cannot infer type`, `Overload resolution ambiguity`) при формировании `allKnownTags` и обновлении пользовательских тегов.
