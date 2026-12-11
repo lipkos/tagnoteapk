@@ -2907,6 +2907,28 @@ fun TagNoteApp(
                             onTogglePlayAudio = { togglePlayAudio(it) },
                             onSeekAudio = { seekAudio(it) },
                             onOpenImageGallery = { paths, idx -> fullscreenGallery = paths to idx },
+                            onToggleCheckbox = { targetNote, lineIdx, checked ->
+                                val mutableLines = targetNote.text.lines().toMutableList()
+                                if (lineIdx in mutableLines.indices) {
+                                    val prefix = if (checked) "☑ " else "☐ "
+                                    val rawLine = mutableLines[lineIdx]
+                                    val cleanTitle = when {
+                                        rawLine.startsWith("☐ ") -> rawLine.removePrefix("☐ ")
+                                        rawLine.startsWith("☑ ") -> rawLine.removePrefix("☑ ")
+                                        else -> rawLine
+                                    }
+                                    mutableLines[lineIdx] = if (checked) "☐ $cleanTitle" else "☑ $cleanTitle"
+                                    db.save(
+                                        id = targetNote.id,
+                                        text = mutableLines.joinToString("\n"),
+                                        pinned = targetNote.pinned,
+                                        reminderAt = targetNote.reminderAt,
+                                        imagePaths = targetNote.imagePaths,
+                                        audioPath = targetNote.audioPath
+                                    )
+                                    refresh(triggerBackup = true)
+                                }
+                            },
                             onSelectTag = { clickedTag ->
                                 toggleTagFilter(clickedTag, fromTagsScreen = false)
                             },
@@ -3007,6 +3029,7 @@ private fun SwipeableNoteCard(
     onTogglePlayAudio: (String) -> Unit,
     onSeekAudio: (Int) -> Unit,
     onOpenImageGallery: (List<String>, Int) -> Unit,
+    onToggleCheckbox: (Note, Int, Boolean) -> Unit,
     onSelectTag: (String) -> Unit,
     onOpen: () -> Unit,
     onTogglePin: () -> Unit,
@@ -3139,19 +3162,7 @@ private fun SwipeableNoteCard(
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(8.dp))
                                     .clickable {
-                                        val mutableLines = note.text.lines().toMutableList()
-                                        if (lineIdx in mutableLines.indices) {
-                                            mutableLines[lineIdx] = if (checked) "☐ $itemTitle" else "☑ $itemTitle"
-                                            db.save(
-                                                id = note.id,
-                                                text = mutableLines.joinToString("\n"),
-                                                pinned = note.pinned,
-                                                reminderAt = note.reminderAt,
-                                                imagePaths = note.imagePaths,
-                                                audioPath = note.audioPath
-                                            )
-                                            refresh(triggerBackup = true)
-                                        }
+                                        onToggleCheckbox(note, lineIdx, checked)
                                     }
                                     .padding(vertical = 2.dp),
                                 verticalAlignment = Alignment.CenterVertically
