@@ -96,7 +96,13 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.util.zip.ZipEntry
+import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -324,6 +330,231 @@ class NotesDb(context: Context) :
 
     data class ImportSummary(val notesCount: Int, val restoredMediaCount: Int, val missingMediaCount: Int)
 
+    fun exportZipBytes(includeMedia: Boolean = true): ByteArray {
+        val baos = ByteArrayOutputStream()
+        ZipOutputStream(BufferedOutputStream(baos)).use { zos ->
+            val notesArray = JSONArray()
+            val addedEntries = mutableSetOf<String>()
+
+            all().forEachIndexed { idx, n ->
+                val obj = JSONObject()
+                    .put("text", n.text)
+                    .put("updatedAt", n.updatedAt)
+                    .put("pinned", n.pinned)
+                if (n.reminderAt != null) obj.put("reminderAt", n.reminderAt)
+
+                val zipImages = JSONArray()
+                if (includeMedia && n.imagePaths.isNotEmpty()) {
+                    n.imagePaths.forEachIndexed { imgIdx, p ->
+                        val f = File(p)
+                        if (f.exists() && f.length() in 1L..(15L * 1024L * 1024L)) {
+                            val safeName = "media/img_${idx}_${imgIdx}_${f.name.replace(Regex("[^A-Za-z0-9._-]"), "_")}"
+                            if (safeName !in addedEntries) {
+                                addedEntries.add(safeName)
+                                zos.putNextEntry(ZipEntry(safeName))
+                                f.inputStream().use { inp -> inp.copyTo(zos) }
+                                zos.closeEntry()
+                            }
+                            zipImages.put(safeName)
+                        }
+                    }
+                } else if (n.imagePaths.isNotEmpty()) {
+                    obj.put("imagePaths", JSONArray(n.imagePaths))
+                }
+                if (zipImages.length() > 0) obj.put("zipImages", zipImages)
+
+                if (n.audioPath != null) {
+                    val af = File(n.audioPath)
+                    if (includeMedia && af.exists() && af.length() in 1L..(20L * 1024L * 1024L)) {
+                        val safeAudio = "media/voice_${idx}_${af.name.replace(Regex("[^A-Za-z0-9._-]"), "_")}"
+                        if (safeAudio !in addedEntries) {
+                            addedEntries.add(safeAudio)
+                            zos.putNextEntry(ZipEntry(safeAudio))
+                            af.inputStream().use { inp -> inp.copyTo(zos) }
+                            zos.closeEntry()
+                        }
+                        obj.put("zipAudio", safeAudio)
+                    } else {
+                        obj.put("audioPath", n.audioPath)
+                    }
+                }
+                notesArray.put(obj)
+            }
+
+            val manifestJson = JSONObject()
+                .put("format", "TagNoteBackup")
+                .put("version", 8)
+                .put("archiveType", "zip")
+                .put("notes", notesArray)
+                .toString(2)
+
+            zos.putNextEntry(ZipEntry("backup.json"))
+            zos.write(manifestJson.toByteArray(Charsets.UTF_8))
+            zos.closeEntry()
+        }
+        return baos.toByteArray()
+    }
+
+    fun importZipStream(inputStream: java.io.InputStream, filesDir: File): ImportSummary {
+        val mediaDir = File(filesDir, "note_media").apply { mkdirs() }
+        val voiceDir = File(filesDir, "voice_notes").apply { mkdirs() }
+        val stagingDir = File(filesDir, "zip_import_staging").apply {
+            deleteRecursively()
+            mkdirs()
+        }
+
+        var manifestText: String? = null
+        val extractedFiles = mutableMapOf<String, File>()
+
+        try {
+            ZipInputStream(BufferedInputStream(inputStream)).use { zis ->
+                var entry: ZipEntry? = zis.nextEntry
+                while (entry != null) {
+                    val normName = entry.name.removePrefix("./").trim()
+                    if (!entry.isDirectory && normName.isNotEmpty()) {
+                        if (normName == "backup.json" || normName.endsWith("/backup.json")) {
+                            manifestText = zis.readBytes().toString(Charsets.UTF_8)
+                        } else {
+                            val outStaged = File(stagingDir, normName.replace("/", "_"))
+                            outStaged.outputStream().use { out -> zis.copyTo(out) }
+                            extractedFiles[normName] = outStaged
+                        }
+                    }
+                    zis.closeEntry()
+                    entry = zis.nextEntry
+                }
+            }
+
+            require(!manifestText.isNullOrBlank()) { "В ZIP-архиве не найден backup.json" }
+            val root = JSONObject(manifestText!!)
+            require(root.optString("format") == "TagNoteBackup") { "Это не резервная копия TagNote" }
+            val array = root.getJSONArray("notes")
+
+            var count = 0
+            var restoredMedia = 0
+            var missingMedia = 0
+
+            writableDatabase.beginTransaction()
+            try {
+                for (i in 0 until array.length()) {
+                    val item = array.getJSONObject(i)
+                    val text = item.optString("text").trim()
+
+                    val resolvedImages = mutableListOf<String>()
+                    if (item.has("zipImages") && !item.isNull("zipImages")) {
+                        val zImgs = item.getJSONArray("zipImages")
+                        for (j in 0 until zImgs.length()) {
+                            val zKey = zImgs.optString(j).removePrefix("./").trim()
+                            val staged = extractedFiles[zKey]
+                            if (staged != null && staged.exists() && staged.length() > 0L) {
+                                val dest = File(mediaDir, "zip_img_${System.currentTimeMillis()}_${i}_$j.jpg")
+                                staged.copyTo(dest, overwrite = true)
+                                resolvedImages.add(dest.absolutePath)
+                                restoredMedia++
+                            } else {
+                                missingMedia++
+                            }
+                        }
+                    } else if (item.has("imagesBase64") && !item.isNull("imagesBase64")) {
+                        val packedArr = item.getJSONArray("imagesBase64")
+                        for (j in 0 until packedArr.length()) {
+                            val imgObj = packedArr.optJSONObject(j) ?: continue
+                            val b64 = imgObj.optString("data")
+                            if (b64.isNotEmpty()) {
+                                try {
+                                    val bytes = Base64.decode(b64, Base64.DEFAULT)
+                                    val outFile = File(mediaDir, "imp_${System.currentTimeMillis()}_${i}_$j.jpg")
+                                    outFile.writeBytes(bytes)
+                                    resolvedImages.add(outFile.absolutePath)
+                                    restoredMedia++
+                                } catch (_: Exception) {
+                                    missingMedia++
+                                }
+                            }
+                        }
+                    }
+                    if (resolvedImages.isEmpty()) {
+                        val singleImg = if (item.has("imagePath") && !item.isNull("imagePath")) item.optString("imagePath") else null
+                        val multiJson = if (item.has("imagePaths") && !item.isNull("imagePaths")) item.getJSONArray("imagePaths").toString() else null
+                        val rawPaths = decodeImagePaths(multiJson, singleImg)
+                        rawPaths.forEach { p ->
+                            if (File(p).exists()) {
+                                resolvedImages.add(p)
+                                restoredMedia++
+                            } else {
+                                missingMedia++
+                            }
+                        }
+                    }
+
+                    var resolvedAudio: String? = null
+                    if (item.has("zipAudio") && !item.isNull("zipAudio")) {
+                        val zAudKey = item.getString("zipAudio").removePrefix("./").trim()
+                        val stagedAud = extractedFiles[zAudKey]
+                        if (stagedAud != null && stagedAud.exists() && stagedAud.length() > 0L) {
+                            val destAud = File(voiceDir, "zip_voice_${System.currentTimeMillis()}_$i.m4a")
+                            stagedAud.copyTo(destAud, overwrite = true)
+                            resolvedAudio = destAud.absolutePath
+                            restoredMedia++
+                        } else {
+                            missingMedia++
+                        }
+                    } else if (item.has("audioBase64") && !item.isNull("audioBase64")) {
+                        val audObj = item.optJSONObject("audioBase64")
+                        val b64 = audObj?.optString("data").orEmpty()
+                        if (b64.isNotEmpty()) {
+                            try {
+                                val bytes = Base64.decode(b64, Base64.DEFAULT)
+                                val outAudio = File(voiceDir, "imp_voice_${System.currentTimeMillis()}_$i.m4a")
+                                outAudio.writeBytes(bytes)
+                                resolvedAudio = outAudio.absolutePath
+                                restoredMedia++
+                            } catch (_: Exception) {
+                                missingMedia++
+                            }
+                        }
+                    } else if (item.has("audioPath") && !item.isNull("audioPath")) {
+                        val rawAud = item.optString("audioPath")
+                        if (rawAud.isNotBlank()) {
+                            if (File(rawAud).exists()) {
+                                resolvedAudio = rawAud
+                                restoredMedia++
+                            } else {
+                                missingMedia++
+                            }
+                        }
+                    }
+
+                    if (text.isNotEmpty() || resolvedImages.isNotEmpty() || resolvedAudio != null) {
+                        val rem = if (item.has("reminderAt") && !item.isNull("reminderAt")) item.optLong("reminderAt") else null
+                        val values = ContentValues().apply {
+                            put("text", text)
+                            put("updated_at", item.optLong("updatedAt", System.currentTimeMillis()))
+                            put("pinned", if (item.optBoolean("pinned")) 1 else 0)
+                            if (rem != null) put("reminder_at", rem) else putNull("reminder_at")
+                            if (resolvedImages.isNotEmpty()) {
+                                put("image_path", resolvedImages.first())
+                                put("image_paths", encodeImagePaths(resolvedImages))
+                            } else {
+                                putNull("image_path")
+                                putNull("image_paths")
+                            }
+                            if (resolvedAudio != null) put("audio_path", resolvedAudio) else putNull("audio_path")
+                        }
+                        writableDatabase.insert("notes", null, values)
+                        count++
+                    }
+                }
+                writableDatabase.setTransactionSuccessful()
+            } finally {
+                writableDatabase.endTransaction()
+            }
+            return ImportSummary(count, restoredMedia, missingMedia)
+        } finally {
+            stagingDir.deleteRecursively()
+        }
+    }
+
     fun exportJson(includeMedia: Boolean = true): String {
         val array = JSONArray()
         all().forEach { n ->
@@ -496,6 +727,33 @@ class AppPrefs(context: Context) {
         get() = prefs.getBoolean("main_screen_filter_enabled", false)
         set(value) = prefs.edit().putBoolean("main_screen_filter_enabled", value).apply()
 
+    var customTemplates: List<Pair<String, String>>
+        get() {
+            val raw = prefs.getString("custom_templates_json", null) ?: return emptyList()
+            return try {
+                val arr = JSONArray(raw)
+                val out = mutableListOf<Pair<String, String>>()
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val title = obj.optString("title").trim()
+                    val body = obj.optString("body")
+                    if (title.isNotEmpty() && body.isNotEmpty()) out.add(title to body)
+                }
+                out
+            } catch (_: Exception) {
+                emptyList()
+            }
+        }
+        set(value) {
+            val arr = JSONArray()
+            value.forEach { (title, body) ->
+                if (title.isNotBlank() && body.isNotBlank()) {
+                    arr.put(JSONObject().put("title", title.trim()).put("body", body))
+                }
+            }
+            prefs.edit().putString("custom_templates_json", arr.toString()).apply()
+        }
+
     var customTags: List<String>
         get() {
             val raw = prefs.getString("custom_tags_json", null) ?: return emptyList()
@@ -581,7 +839,37 @@ class MainActivity : ComponentActivity() {
     private val exportLauncher = registerForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri: Uri? ->
         if (uri != null) {
             contentResolver.openOutputStream(uri)?.bufferedWriter()?.use { it.write(exportText) }
-            Toast.makeText(this, "Резервная копия сохранена", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "Резервная копия JSON сохранена", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private val exportZipLauncher = registerForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri: Uri? ->
+        if (uri != null) {
+            try {
+                contentResolver.openOutputStream(uri)?.use { out -> out.write(exportZipBytes) }
+                Toast.makeText(this, "Резервная копия ZIP сохранена", Toast.LENGTH_SHORT).show()
+            } catch (e: Exception) {
+                Toast.makeText(this, "Ошибка сохранения ZIP: ${e.message}", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    private val importZipLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        if (uri != null) {
+            try {
+                contentResolver.openInputStream(uri)?.use { inp ->
+                    val res = db.importZipStream(inp, filesDir)
+                    onImportedCallback?.invoke()
+                    val msg = buildString {
+                        append("Импортировано из ZIP — заметок: ${res.notesCount}")
+                        if (res.restoredMediaCount > 0) append(", медиафайлов: ${res.restoredMediaCount}")
+                        if (res.missingMediaCount > 0) append(" (не найдено файлов: ${res.missingMediaCount})")
+                    }
+                    Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+                }
+            } catch (e: Exception) {
+                Toast.makeText(this, "Ошибка импорта ZIP: ${e.message}", Toast.LENGTH_LONG).show()
+            }
         }
     }
 
@@ -671,13 +959,27 @@ class MainActivity : ComponentActivity() {
     }
 
     private var quickNoteTriggerKey by mutableIntStateOf(0)
+    private var pendingOpenNoteId by mutableLongStateOf(-1L)
+    private var pendingOpenNoteTrigger by mutableIntStateOf(0)
+    private var exportZipBytes: ByteArray = ByteArray(0)
+
+    private fun consumeIntentExtras(targetIntent: Intent?) {
+        if (targetIntent == null) return
+        if (targetIntent.action == ACTION_QUICK_NOTE) {
+            quickNoteTriggerKey++
+        }
+        val openId = targetIntent.getLongExtra("open_note_id", -1L)
+        if (openId > 0L) {
+            targetIntent.removeExtra("open_note_id")
+            pendingOpenNoteId = openId
+            pendingOpenNoteTrigger++
+        }
+    }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        if (intent.action == ACTION_QUICK_NOTE) {
-            quickNoteTriggerKey++
-        }
+        consumeIntentExtras(intent)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -687,9 +989,7 @@ class MainActivity : ComponentActivity() {
         ReminderReceiver.ensureChannel(this)
         setQuickShadeTileState(prefs.quickShadeTileEnabled)
         TagNoteWidgetProvider.updateAllWidgets(this)
-        if (intent?.action == ACTION_QUICK_NOTE) {
-            quickNoteTriggerKey++
-        }
+        consumeIntentExtras(intent)
 
         setContent {
             var dark by remember { mutableStateOf(prefs.darkTheme) }
@@ -849,11 +1149,20 @@ class MainActivity : ComponentActivity() {
                             dark = !dark
                             prefs.darkTheme = dark
                         },
+                        openNoteId = pendingOpenNoteId,
+                        openNoteTrigger = pendingOpenNoteTrigger,
                         onExport = {
                             exportText = db.exportJson()
                             exportLauncher.launch("TagNote-backup-${System.currentTimeMillis()}.json")
                         },
                         onImport = { importLauncher.launch(arrayOf("application/json", "text/*")) },
+                        onExportZip = {
+                            exportZipBytes = db.exportZipBytes(includeMedia = true)
+                            exportZipLauncher.launch("TagNote-backup-${System.currentTimeMillis()}.zip")
+                        },
+                        onImportZip = {
+                            importZipLauncher.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream", "*/*"))
+                        },
                         refreshKey = refreshKey
                     )
                 }
@@ -886,8 +1195,12 @@ fun TagNoteApp(
     onDataChanged: () -> Unit,
     onRequestNotificationPermission: () -> Unit,
     toggleTheme: () -> Unit,
+    openNoteId: Long,
+    openNoteTrigger: Int,
     onExport: () -> Unit,
     onImport: () -> Unit,
+    onExportZip: () -> Unit,
+    onImportZip: () -> Unit,
     refreshKey: Int
 ) {
     val context = LocalContext.current
@@ -1137,6 +1450,26 @@ fun TagNoteApp(
 
     LaunchedEffect(refreshKey) { refresh(false) }
 
+    LaunchedEffect(openNoteTrigger) {
+        if (openNoteTrigger > 0 && openNoteId > 0L) {
+            val found = db.all().firstOrNull { it.id == openNoteId }
+            if (found != null) {
+                stopPlayback()
+                showSettings = false
+                showTrash = false
+                showTags = false
+                editing = found
+                editorValue = TextFieldValue(found.text, TextRange(found.text.length))
+                editorId = found.id
+                editorPinned = found.pinned
+                editorReminderAt = found.reminderAt
+                editorImagePaths = found.imagePaths
+                editorAudioPath = found.audioPath
+                savedStatus = "Напоминание"
+            }
+        }
+    }
+
     LaunchedEffect(quickNoteTriggerKey) {
         if (quickNoteTriggerKey > 0) {
             stopPlayback()
@@ -1373,6 +1706,10 @@ fun TagNoteApp(
     var customTags by remember { mutableStateOf(prefs.customTags) }
     var showAddTagDialog by remember { mutableStateOf(false) }
     var newTagInput by remember { mutableStateOf("") }
+    var customTemplates by remember { mutableStateOf(prefs.customTemplates) }
+    var showAddTemplateDialog by remember { mutableStateOf(false) }
+    var templateTitleInput by remember { mutableStateOf("") }
+    var templateBodyInput by remember { mutableStateOf("") }
 
     fun saveCustomTags(updated: List<String>) {
         val clean: List<String> = updated
@@ -1468,6 +1805,52 @@ fun TagNoteApp(
                 }) { Text("Сохранить") }
             },
             dismissButton = { TextButton(onClick = { tagToEdit = null }) { Text("Отмена") } }
+        )
+    }
+
+    if (showAddTemplateDialog) {
+        AlertDialog(
+            onDismissRequest = { showAddTemplateDialog = false },
+            title = { Text("Новый шаблон") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Название кнопки и текст, который будет вставляться в заметку.")
+                    OutlinedTextField(
+                        value = templateTitleInput,
+                        onValueChange = { templateTitleInput = it },
+                        label = { Text("Название (например: Закупка)") },
+                        singleLine = true
+                    )
+                    OutlinedTextField(
+                        value = templateBodyInput,
+                        onValueChange = { templateBodyInput = it },
+                        label = { Text("Текст шаблона") },
+                        minLines = 3
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val t = templateTitleInput.trim()
+                    val body = templateBodyInput
+                    if (t.isNotEmpty() && body.isNotBlank()) {
+                        val updated = customTemplates.filterNot { it.first.equals(t, ignoreCase = true) } + (t to body)
+                        customTemplates = updated
+                        prefs.customTemplates = updated
+                        templateTitleInput = ""
+                        templateBodyInput = ""
+                        showAddTemplateDialog = false
+                        Toast.makeText(context, "Шаблон «$t» сохранён", Toast.LENGTH_SHORT).show()
+                    }
+                }) { Text("Сохранить") }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    templateTitleInput = ""
+                    templateBodyInput = ""
+                    showAddTemplateDialog = false
+                }) { Text("Отмена") }
+            }
         )
     }
 
@@ -1823,10 +2206,18 @@ fun TagNoteApp(
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedButton(onClick = onExport, modifier = Modifier.weight(1f)) {
-                                Text("Экспорт JSON", color = primaryTextColor)
+                                Text("Экспорт JSON", color = primaryTextColor, maxLines = 1, softWrap = false)
                             }
                             OutlinedButton(onClick = onImport, modifier = Modifier.weight(1f)) {
-                                Text("Импорт JSON", color = primaryTextColor)
+                                Text("Импорт JSON", color = primaryTextColor, maxLines = 1, softWrap = false)
+                            }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(onClick = onExportZip, modifier = Modifier.weight(1f)) {
+                                Text("Экспорт ZIP", maxLines = 1, softWrap = false)
+                            }
+                            OutlinedButton(onClick = onImportZip, modifier = Modifier.weight(1f)) {
+                                Text("Импорт ZIP", color = primaryTextColor, maxLines = 1, softWrap = false)
                             }
                         }
                     }
@@ -2110,6 +2501,47 @@ fun TagNoteApp(
                 }
             )
 
+            // Быстрые шаблоны и чекбокс прямо в редакторе
+            val stampNow = SimpleDateFormat("d MMM, HH:mm", Locale("ru")).format(Date())
+            val quickSnippets: List<Pair<String, String>> = listOf(
+                "+ Чекбокс" to (if (editorValue.text.isEmpty() || editorValue.text.endsWith("\n")) "☐ " else "\n☐ "),
+                "Дата" to (if (editorValue.text.isEmpty() || editorValue.text.endsWith(" ") || editorValue.text.endsWith("\n")) "$stampNow " else " $stampNow "),
+                "Список дел" to (if (editorValue.text.isBlank()) "☐ Пункт 1\n☐ Пункт 2\n" else "\n☐ Пункт 1\n☐ Пункт 2\n")
+            ) + customTemplates.map { (title, body) ->
+                title to (if (editorValue.text.isBlank()) body else "\n$body")
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(top = 6.dp, bottom = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                quickSnippets.forEach { (chipLabel, snippet) ->
+                    FilterChip(
+                        selected = false,
+                        onClick = {
+                            val pos = editorValue.selection.start.coerceIn(0, editorValue.text.length)
+                            val updatedText = editorValue.text.replaceRange(pos, pos, snippet)
+                            val nextCursor = pos + snippet.length
+                            editorValue = TextFieldValue(updatedText, TextRange(nextCursor))
+                        },
+                        label = { Text(chipLabel, maxLines = 1, softWrap = false) }
+                    )
+                }
+                FilterChip(
+                    selected = false,
+                    onClick = {
+                        templateTitleInput = ""
+                        templateBodyInput = ""
+                        showAddTemplateDialog = true
+                    },
+                    label = { Text("+ Шаблон", color = MaterialTheme.colorScheme.primary, maxLines = 1, softWrap = false) }
+                )
+            }
+
             if (suggestions.isNotEmpty() && activePrefix != null) {
                 Row(
                     modifier = Modifier
@@ -2167,20 +2599,13 @@ fun TagNoteApp(
             modifier = Modifier.statusBarsPadding().navigationBarsPadding(),
             topBar = {
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 8.dp, vertical = 8.dp),
+                    Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    TextButton(
-                        onClick = {
-                            showTags = false
-                            openedFromTagsList = false
-                        },
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
-                    ) {
-                        Text("← Назад", color = primaryTextColor, maxLines = 1, softWrap = false)
-                    }
+                    TextButton(onClick = {
+                        showTags = false
+                        openedFromTagsList = false
+                    }) { Text("← Назад", color = primaryTextColor) }
                     Text(
                         "Все теги",
                         style = MaterialTheme.typography.titleMedium,
@@ -2197,15 +2622,11 @@ fun TagNoteApp(
                             showAddTagDialog = true
                         },
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
-                    ) {
-                        Text("Добавить", color = MaterialTheme.colorScheme.primary, maxLines = 1, softWrap = false)
-                    }
+                    ) { Text("Добавить", color = MaterialTheme.colorScheme.primary, maxLines = 1, softWrap = false) }
                     TextButton(
                         onClick = { manageTags = true },
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
-                    ) {
-                        Text("Изменить", color = MaterialTheme.colorScheme.primary, maxLines = 1, softWrap = false)
-                    }
+                    ) { Text("Изменить", color = MaterialTheme.colorScheme.primary, maxLines = 1, softWrap = false) }
                 }
             }
         ) { tagPadding ->
@@ -2391,8 +2812,10 @@ fun TagNoteApp(
                             onClick = { menuOpen = false; showTrash = true }
                         )
                         DropdownMenuItem(text = { Text("Управление тегами") }, onClick = { menuOpen = false; manageTags = true })
-                        DropdownMenuItem(text = { Text("Экспортировать копию") }, onClick = { menuOpen = false; onExport() })
-                        DropdownMenuItem(text = { Text("Импортировать копию") }, onClick = { menuOpen = false; onImport() })
+                        DropdownMenuItem(text = { Text("Экспорт JSON") }, onClick = { menuOpen = false; onExport() })
+                        DropdownMenuItem(text = { Text("Импорт JSON") }, onClick = { menuOpen = false; onImport() })
+                        DropdownMenuItem(text = { Text("Экспорт ZIP с медиа") }, onClick = { menuOpen = false; onExportZip() })
+                        DropdownMenuItem(text = { Text("Импорт ZIP с медиа") }, onClick = { menuOpen = false; onImportZip() })
                     }
                 }
             }
@@ -2691,6 +3114,62 @@ private fun SwipeableNoteCard(
                             contentDescription = if (note.pinned) "Открепить" else "Закрепить",
                             tint = if (note.pinned) MaterialTheme.colorScheme.primary else secondaryTextColor
                         )
+                    }
+                }
+
+                // Интерактивные пункты чекбокса ("☐ " / "☑ ") прямо в карточке заметки
+                val checkLines = remember(note.text) {
+                    note.text.lines().mapIndexedNotNull { lineIdx, line ->
+                        when {
+                            line.startsWith("☐ ") -> Triple(lineIdx, false, line.removePrefix("☐ "))
+                            line.startsWith("☑ ") -> Triple(lineIdx, true, line.removePrefix("☑ "))
+                            else -> null
+                        }
+                    }
+                }
+                if (checkLines.isNotEmpty()) {
+                    Spacer(Modifier.height(6.dp))
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(end = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        checkLines.forEach { (lineIdx, checked, itemTitle) ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable {
+                                        val mutableLines = note.text.lines().toMutableList()
+                                        if (lineIdx in mutableLines.indices) {
+                                            mutableLines[lineIdx] = if (checked) "☐ $itemTitle" else "☑ $itemTitle"
+                                            db.save(
+                                                id = note.id,
+                                                text = mutableLines.joinToString("\n"),
+                                                pinned = note.pinned,
+                                                reminderAt = note.reminderAt,
+                                                imagePaths = note.imagePaths,
+                                                audioPath = note.audioPath
+                                            )
+                                            refresh(triggerBackup = true)
+                                        }
+                                    }
+                                    .padding(vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = if (checked) "☑" else "☐",
+                                    color = if (checked) MaterialTheme.colorScheme.primary else secondaryTextColor,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = itemTitle,
+                                    color = if (checked) secondaryTextColor else primaryTextColor,
+                                    style = MaterialTheme.typography.bodyMedium
+                                )
+                            }
+                        }
                     }
                 }
 

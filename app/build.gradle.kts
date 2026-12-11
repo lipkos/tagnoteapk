@@ -10,8 +10,8 @@ android {
         applicationId = "com.tagnote.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 20
-        versionName = "1.19.0"
+        versionCode = 23
+        versionName = "1.22.0"
     }
     buildFeatures { compose = true }
     compileOptions {
