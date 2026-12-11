@@ -491,6 +491,30 @@ class AppPrefs(context: Context) {
         get() = prefs.getBoolean("quick_shade_tile_enabled", false)
         set(value) = prefs.edit().putBoolean("quick_shade_tile_enabled", value).apply()
 
+    var mainScreenFilterEnabled: Boolean
+        get() = prefs.getBoolean("main_screen_filter_enabled", false)
+        set(value) = prefs.edit().putBoolean("main_screen_filter_enabled", value).apply()
+
+    var customTags: List<String>
+        get() {
+            val raw = prefs.getString("custom_tags_json", null) ?: return emptyList()
+            return try {
+                val arr = JSONArray(raw)
+                val out = mutableListOf<String>()
+                for (i in 0 until arr.length()) {
+                    val t = arr.optString(i).trim().lowercase()
+                    if (t.isNotEmpty() && t !in out) out.add(t)
+                }
+                out
+            } catch (_: Exception) {
+                emptyList()
+            }
+        }
+        set(value) {
+            val clean = value.map { it.trim().lowercase() }.filter { it.isNotEmpty() }.distinct()
+            prefs.edit().putString("custom_tags_json", JSONArray(clean).toString()).apply()
+        }
+
     var darkTheme: Boolean
         get() = prefs.getBoolean("dark_theme", true)
         set(value) = prefs.edit().putBoolean("dark_theme", value).apply()
@@ -672,6 +696,7 @@ class MainActivity : ComponentActivity() {
             var wallpaperVersion by remember { mutableIntStateOf(0) }
             var autoBackupEnabled by remember { mutableStateOf(prefs.autoBackupEnabled) }
             var quickShadeEnabled by remember { mutableStateOf(prefs.quickShadeTileEnabled) }
+            var mainFilterEnabled by remember { mutableStateOf(prefs.mainScreenFilterEnabled) }
             var autoBackupUriStr by remember { mutableStateOf(prefs.autoBackupUri) }
             var wallpaperDim by remember { mutableFloatStateOf(prefs.wallpaperDim) }
 
@@ -760,6 +785,11 @@ class MainActivity : ComponentActivity() {
                                 Toast.LENGTH_SHORT
                             ).show()
                         },
+                        mainFilterEnabled = mainFilterEnabled,
+                        onToggleMainFilter = { enabled ->
+                            prefs.mainScreenFilterEnabled = enabled
+                            mainFilterEnabled = enabled
+                        },
                         dark = dark,
                         hasWallpaper = wallpaperBitmap != null,
                         wallpaperDim = wallpaperDim,
@@ -836,6 +866,8 @@ fun TagNoteApp(
     quickNoteTriggerKey: Int,
     quickShadeEnabled: Boolean,
     onToggleQuickShade: (Boolean) -> Unit,
+    mainFilterEnabled: Boolean,
+    onToggleMainFilter: (Boolean) -> Unit,
     dark: Boolean,
     hasWallpaper: Boolean,
     wallpaperDim: Float,
@@ -1392,8 +1424,12 @@ fun TagNoteApp(
             },
             confirmButton = {
                 TextButton(onClick = {
-                    val clean = tagName.trim().removePrefix("#")
-                    db.replaceTag(tagToEdit!!, clean.takeIf { it.isNotBlank() }?.let { "#$it" })
+                    val oldFull = tagToEdit!!
+                    val clean = tagName.trim().removePrefix("#").replace(Regex("""[^\p{L}\p{N}_-]"""), "")
+                    val newFull = clean.takeIf { it.isNotBlank() }?.let { "#${it.lowercase()}" }
+                    db.replaceTag(oldFull, newFull)
+                    val updatedCustom = customTags.filterNot { it == oldFull } + listOfNotNull(newFull)
+                    saveCustomTags(updatedCustom)
                     tagToEdit = null
                     refresh(triggerBackup = true)
                     clearAllFilters()
@@ -1427,7 +1463,67 @@ fun TagNoteApp(
         )
     }
 
-    val allKnownTags = remember(notes) { notes.flatMap { it.tags() }.distinct().sorted() }
+    var customTags by remember { mutableStateOf(prefs.customTags) }
+    var showAddTagDialog by remember { mutableStateOf(false) }
+    var newTagInput by remember { mutableStateOf("") }
+
+    fun saveCustomTags(updated: List<String>) {
+        val clean = updated.map { it.trim().lowercase() }.filter { it.isNotEmpty() }.distinct().sorted()
+        customTags = clean
+        prefs.customTags = clean
+    }
+
+    val allKnownTags = remember(notes, customTags) {
+        (notes.flatMap { it.tags() } + customTags)
+            .map { it.trim().lowercase() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .sorted()
+    }
+
+    if (showAddTagDialog) {
+        AlertDialog(
+            onDismissRequest = { showAddTagDialog = false },
+            title = { Text("Добавить тег") },
+            text = {
+                Column {
+                    Text("Введите имя тега — он появится в списке тегов, чтобы его можно было сразу подставить в заметку.")
+                    Spacer(Modifier.height(10.dp))
+                    OutlinedTextField(
+                        value = newTagInput,
+                        onValueChange = { raw ->
+                            newTagInput = raw.removePrefix("#").replace(Regex("""[^\p{L}\p{N}_-]"""), "")
+                        },
+                        label = { Text("Имя тега") },
+                        singleLine = true,
+                        prefix = { Text("#") }
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val cleaned = newTagInput.trim().removePrefix("#").replace(Regex("""[^\p{L}\p{N}_-]"""), "")
+                    if (cleaned.isNotEmpty()) {
+                        val fullTag = "#${cleaned.lowercase()}"
+                        saveCustomTags(customTags + fullTag)
+                        newTagInput = ""
+                        showAddTagDialog = false
+                        Toast.makeText(context, "Тег $fullTag добавлен", Toast.LENGTH_SHORT).show()
+                    }
+                }) {
+                    Text("Добавить")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    newTagInput = ""
+                    showAddTagDialog = false
+                }) {
+                    Text("Отмена")
+                }
+            }
+        )
+    }
 
     // Пошаговый свайп назад:
     // 1) При активном фильтре -> возврат в «Все теги» (если заходили оттуда) или сброс фильтра на общую ленту
@@ -1669,6 +1765,30 @@ fun TagNoteApp(
                             Switch(
                                 checked = quickShadeEnabled,
                                 onCheckedChange = onToggleQuickShade
+                            )
+                        }
+                    }
+                }
+
+                Card(
+                    shape = RoundedCornerShape(18.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                ) {
+                    Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text("Фильтр тегов на главном экране", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = primaryTextColor)
+                                Text(
+                                    "Показывает быстрые чипы тегов и «Без тегов» прямо под строкой поиска на главной.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = secondaryTextColor
+                                )
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            Switch(
+                                checked = mainFilterEnabled,
+                                onCheckedChange = onToggleMainFilter
                             )
                         }
                     }
@@ -2040,6 +2160,10 @@ fun TagNoteApp(
                     }) { Text("← Назад", color = primaryTextColor) }
                     Text("Все теги", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = primaryTextColor)
                     Spacer(Modifier.weight(1f))
+                    TextButton(onClick = {
+                        newTagInput = ""
+                        showAddTagDialog = true
+                    }) { Text("Добавить", color = MaterialTheme.colorScheme.primary) }
                     TextButton(onClick = { manageTags = true }) { Text("Изменить", color = MaterialTheme.colorScheme.primary) }
                 }
             }
@@ -2182,11 +2306,7 @@ fun TagNoteApp(
                         fontWeight = FontWeight.Bold,
                         color = primaryTextColor
                     )
-                    Text(
-                        "Мысли. Теги. Ничего лишнего.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = secondaryTextColor
-                    )
+
                 }
                 TextButton(onClick = { showTags = true }) {
                     Icon(Icons.Default.LocalOffer, contentDescription = null)
@@ -2238,7 +2358,7 @@ fun TagNoteApp(
 
             // Панель быстрого фильтра в 1 тап: «Без тегов», выбор нескольких меток и режим И / ИЛИ
             val untaggedCount = remember(notes) { notes.count { it.tags().isEmpty() } }
-            if (allKnownTags.isNotEmpty() || untaggedCount > 0 || hasActiveFilter()) {
+            if ((mainFilterEnabled && (allKnownTags.isNotEmpty() || untaggedCount > 0)) || hasActiveFilter()) {
                 Spacer(Modifier.height(8.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
