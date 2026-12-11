@@ -2203,7 +2203,21 @@ fun TagNoteApp(
                             Text("Тёмная тема оформления", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, color = primaryTextColor)
                             Switch(checked = dark, onCheckedChange = { toggleTheme() })
                         }
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                    }
+                }
+
+                Card(
+                    shape = RoundedCornerShape(18.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                ) {
+                    Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(
+                            "Импорт / Экспорт",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = primaryTextColor
+                        )
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedButton(onClick = onExport, modifier = Modifier.weight(1f)) {
                                 Text("Экспорт JSON", color = primaryTextColor, maxLines = 1, softWrap = false)
@@ -2812,10 +2826,7 @@ fun TagNoteApp(
                             onClick = { menuOpen = false; showTrash = true }
                         )
                         DropdownMenuItem(text = { Text("Управление тегами") }, onClick = { menuOpen = false; manageTags = true })
-                        DropdownMenuItem(text = { Text("Экспорт JSON") }, onClick = { menuOpen = false; onExport() })
-                        DropdownMenuItem(text = { Text("Импорт JSON") }, onClick = { menuOpen = false; onImport() })
-                        DropdownMenuItem(text = { Text("Экспорт ZIP с медиа") }, onClick = { menuOpen = false; onExportZip() })
-                        DropdownMenuItem(text = { Text("Импорт ZIP с медиа") }, onClick = { menuOpen = false; onImportZip() })
+
                     }
                 }
             }
