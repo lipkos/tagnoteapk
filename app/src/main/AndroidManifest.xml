@@ -7,8 +7,8 @@
 
     <application
         android:allowBackup="true"
-        android:icon="@mipmap/ic_launcher"
-        android:roundIcon="@mipmap/ic_launcher_round"
+        android:icon="@mipmap/ic_tagnote_launcher"
+        android:roundIcon="@mipmap/ic_tagnote_launcher_round"
         android:label="TagNote"
         android:theme="@android:style/Theme.Material.Light.NoActionBar"
         android:supportsRtl="true">
