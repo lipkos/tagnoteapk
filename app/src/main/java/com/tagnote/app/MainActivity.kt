@@ -727,33 +727,6 @@ class AppPrefs(context: Context) {
         get() = prefs.getBoolean("main_screen_filter_enabled", false)
         set(value) = prefs.edit().putBoolean("main_screen_filter_enabled", value).apply()
 
-    var customTemplates: List<Pair<String, String>>
-        get() {
-            val raw = prefs.getString("custom_templates_json", null) ?: return emptyList()
-            return try {
-                val arr = JSONArray(raw)
-                val out = mutableListOf<Pair<String, String>>()
-                for (i in 0 until arr.length()) {
-                    val obj = arr.optJSONObject(i) ?: continue
-                    val title = obj.optString("title").trim()
-                    val body = obj.optString("body")
-                    if (title.isNotEmpty() && body.isNotEmpty()) out.add(title to body)
-                }
-                out
-            } catch (_: Exception) {
-                emptyList()
-            }
-        }
-        set(value) {
-            val arr = JSONArray()
-            value.forEach { (title, body) ->
-                if (title.isNotBlank() && body.isNotBlank()) {
-                    arr.put(JSONObject().put("title", title.trim()).put("body", body))
-                }
-            }
-            prefs.edit().putString("custom_templates_json", arr.toString()).apply()
-        }
-
     var customTags: List<String>
         get() {
             val raw = prefs.getString("custom_tags_json", null) ?: return emptyList()
@@ -1242,6 +1215,8 @@ fun TagNoteApp(
     var menuOpen by remember { mutableStateOf(false) }
     var manageTags by remember { mutableStateOf(false) }
     var showTags by remember { mutableStateOf(false) }
+    var tagSearch by remember { mutableStateOf("") }
+    var sortTagsByCount by remember { mutableStateOf(true) }
     var showSettings by remember { mutableStateOf(false) }
     var showTrash by remember { mutableStateOf(false) }
     var tagToEdit by remember { mutableStateOf<String?>(null) }
@@ -1706,10 +1681,6 @@ fun TagNoteApp(
     var customTags by remember { mutableStateOf(prefs.customTags) }
     var showAddTagDialog by remember { mutableStateOf(false) }
     var newTagInput by remember { mutableStateOf("") }
-    var customTemplates by remember { mutableStateOf(prefs.customTemplates) }
-    var showAddTemplateDialog by remember { mutableStateOf(false) }
-    var templateTitleInput by remember { mutableStateOf("") }
-    var templateBodyInput by remember { mutableStateOf("") }
 
     fun saveCustomTags(updated: List<String>) {
         val clean: List<String> = updated
@@ -1808,51 +1779,6 @@ fun TagNoteApp(
         )
     }
 
-    if (showAddTemplateDialog) {
-        AlertDialog(
-            onDismissRequest = { showAddTemplateDialog = false },
-            title = { Text("Новый шаблон") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Название кнопки и текст, который будет вставляться в заметку.")
-                    OutlinedTextField(
-                        value = templateTitleInput,
-                        onValueChange = { templateTitleInput = it },
-                        label = { Text("Название (например: Закупка)") },
-                        singleLine = true
-                    )
-                    OutlinedTextField(
-                        value = templateBodyInput,
-                        onValueChange = { templateBodyInput = it },
-                        label = { Text("Текст шаблона") },
-                        minLines = 3
-                    )
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    val t = templateTitleInput.trim()
-                    val body = templateBodyInput
-                    if (t.isNotEmpty() && body.isNotBlank()) {
-                        val updated = customTemplates.filterNot { it.first.equals(t, ignoreCase = true) } + (t to body)
-                        customTemplates = updated
-                        prefs.customTemplates = updated
-                        templateTitleInput = ""
-                        templateBodyInput = ""
-                        showAddTemplateDialog = false
-                        Toast.makeText(context, "Шаблон «$t» сохранён", Toast.LENGTH_SHORT).show()
-                    }
-                }) { Text("Сохранить") }
-            },
-            dismissButton = {
-                TextButton(onClick = {
-                    templateTitleInput = ""
-                    templateBodyInput = ""
-                    showAddTemplateDialog = false
-                }) { Text("Отмена") }
-            }
-        )
-    }
 
     if (showAddTagDialog) {
         AlertDialog(
@@ -2068,8 +1994,9 @@ fun TagNoteApp(
                     .padding(horizontal = 16.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
+                Text("ВНЕШНИЙ ВИД", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
                 Card(
-                    shape = RoundedCornerShape(18.dp),
+                    shape = RoundedCornerShape(20.dp),
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
                 ) {
@@ -2111,8 +2038,9 @@ fun TagNoteApp(
                     }
                 }
 
+                Text("РЕЗЕРВНОЕ КОПИРОВАНИЕ", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
                 Card(
-                    shape = RoundedCornerShape(18.dp),
+                    shape = RoundedCornerShape(20.dp),
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
                 ) {
@@ -2145,8 +2073,9 @@ fun TagNoteApp(
                     }
                 }
 
+                Text("БЫСТРЫЙ ДОСТУП", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
                 Card(
-                    shape = RoundedCornerShape(18.dp),
+                    shape = RoundedCornerShape(20.dp),
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
                 ) {
@@ -2169,8 +2098,9 @@ fun TagNoteApp(
                     }
                 }
 
+                Text("ПОВЕДЕНИЕ", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
                 Card(
-                    shape = RoundedCornerShape(18.dp),
+                    shape = RoundedCornerShape(20.dp),
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
                 ) {
@@ -2206,8 +2136,9 @@ fun TagNoteApp(
                     }
                 }
 
+                Text("ДАННЫЕ", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
                 Card(
-                    shape = RoundedCornerShape(18.dp),
+                    shape = RoundedCornerShape(20.dp),
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
                 ) {
@@ -2272,8 +2203,8 @@ fun TagNoteApp(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(18.dp))
-                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f))
-                    .padding(horizontal = 4.dp, vertical = 2.dp),
+                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
+                    .padding(horizontal = 7.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 TextButton(onClick = { closeEditor() }) { Text("Готово", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold) }
@@ -2283,7 +2214,9 @@ fun TagNoteApp(
                     style = MaterialTheme.typography.labelSmall,
                     color = secondaryTextColor
                 )
-                IconButton(onClick = {
+                IconButton(
+                    modifier = Modifier.background(MaterialTheme.colorScheme.surface, RoundedCornerShape(12.dp)),
+                    onClick = {
                     onPickNoteImage { newPath ->
                         if (newPath !in editorImagePaths) {
                             editorImagePaths = editorImagePaths + newPath
@@ -2296,23 +2229,29 @@ fun TagNoteApp(
                         tint = if (editorImagePaths.isNotEmpty()) MaterialTheme.colorScheme.primary else primaryTextColor
                     )
                 }
-                IconButton(onClick = {
-                    if (isRecording) stopVoiceRecording() else startVoiceRecording()
-                }) {
+                IconButton(
+                    modifier = Modifier.background(MaterialTheme.colorScheme.surface, RoundedCornerShape(12.dp)),
+                    onClick = { if (isRecording) stopVoiceRecording() else startVoiceRecording() }
+                ) {
                     Icon(
                         imageVector = if (isRecording) Icons.Default.Stop else Icons.Default.Mic,
                         contentDescription = if (isRecording) "Остановить запись" else "Голосовая заметка",
                         tint = if (isRecording) MaterialTheme.colorScheme.error else if (editorAudioPath != null) MaterialTheme.colorScheme.primary else primaryTextColor
                     )
                 }
-                IconButton(onClick = { pickDateTimeForReminder() }) {
+                IconButton(
+                    modifier = Modifier.background(MaterialTheme.colorScheme.surface, RoundedCornerShape(12.dp)),
+                    onClick = { pickDateTimeForReminder() }
+                ) {
                     Icon(
                         imageVector = Icons.Default.Alarm,
                         contentDescription = "Напоминание",
                         tint = if (editorReminderAt != null) MaterialTheme.colorScheme.primary else primaryTextColor
                     )
                 }
-                IconButton(onClick = {
+                IconButton(
+                    modifier = Modifier.background(MaterialTheme.colorScheme.surface, RoundedCornerShape(12.dp)),
+                    onClick = {
                     editorPinned = !editorPinned
                     if (editorId != null) {
                         db.setPinned(editorId!!, editorPinned)
@@ -2523,46 +2462,7 @@ fun TagNoteApp(
                 }
             )
 
-            // Быстрые шаблоны и чекбокс прямо в редакторе
-            val stampNow = SimpleDateFormat("d MMM, HH:mm", Locale("ru")).format(Date())
-            val quickSnippets: List<Pair<String, String>> = listOf(
-                "+ Чекбокс" to (if (editorValue.text.isEmpty() || editorValue.text.endsWith("\n")) "☐ " else "\n☐ "),
-                "Дата" to (if (editorValue.text.isEmpty() || editorValue.text.endsWith(" ") || editorValue.text.endsWith("\n")) "$stampNow " else " $stampNow "),
-                "Список дел" to (if (editorValue.text.isBlank()) "☐ Пункт 1\n☐ Пункт 2\n" else "\n☐ Пункт 1\n☐ Пункт 2\n")
-            ) + customTemplates.map { (title, body) ->
-                title to (if (editorValue.text.isBlank()) body else "\n$body")
-            }
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(top = 10.dp, bottom = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                quickSnippets.forEach { (chipLabel, snippet) ->
-                    FilterChip(
-                        selected = false,
-                        onClick = {
-                            val pos = editorValue.selection.start.coerceIn(0, editorValue.text.length)
-                            val updatedText = editorValue.text.replaceRange(pos, pos, snippet)
-                            val nextCursor = pos + snippet.length
-                            editorValue = TextFieldValue(updatedText, TextRange(nextCursor))
-                        },
-                        label = { Text(chipLabel, maxLines = 1, softWrap = false) }
-                    )
-                }
-                FilterChip(
-                    selected = false,
-                    onClick = {
-                        templateTitleInput = ""
-                        templateBodyInput = ""
-                        showAddTemplateDialog = true
-                    },
-                    label = { Text("+ Шаблон", color = MaterialTheme.colorScheme.primary, maxLines = 1, softWrap = false) }
-                )
-            }
+            // Быстрые вставки чекбоксов, дат, списков и шаблонов удалены.
 
             if (suggestions.isNotEmpty() && activePrefix != null) {
                 Row(
@@ -2658,6 +2558,28 @@ fun TagNoteApp(
                     .padding(tagPadding)
                     .padding(horizontal = 16.dp)
             ) {
+                OutlinedTextField(
+                    value = tagSearch,
+                    onValueChange = { tagSearch = it },
+                    modifier = Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 8.dp),
+                    placeholder = { Text("Найти тег…") },
+                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                    trailingIcon = if (tagSearch.isNotEmpty()) {
+                        { IconButton(onClick = { tagSearch = "" }) { Icon(Icons.Default.Close, contentDescription = "Очистить") } }
+                    } else null,
+                    singleLine = true,
+                    shape = RoundedCornerShape(16.dp)
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Сортировка", style = MaterialTheme.typography.labelLarge, color = secondaryTextColor)
+                    Spacer(Modifier.weight(1f))
+                    TextButton(onClick = { sortTagsByCount = !sortTagsByCount }) {
+                        Text(if (sortTagsByCount) "По количеству ↓" else "По алфавиту")
+                    }
+                }
                 // Быстрые режимы фильтрации: «Без тегов» и переключатель «И / ИЛИ»
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
@@ -2702,11 +2624,28 @@ fun TagNoteApp(
                         Text("Добавьте #тег в любую заметку — он появится здесь.", color = secondaryTextColor)
                     }
                 } else {
-                    LazyColumn(
+                    val visibleTags = allKnownTags
+                        .filter { it.contains(tagSearch.trim(), ignoreCase = true) }
+                        .let { list ->
+                            if (sortTagsByCount) {
+                                list.sortedWith(
+                                    compareByDescending<String> { t -> notes.count { t in it.tags() } }
+                                        .thenBy { it }
+                                )
+                            } else list.sorted()
+                        }
+                    if (visibleTags.isEmpty()) {
+                        Text(
+                            "По этому запросу тегов нет",
+                            color = secondaryTextColor,
+                            modifier = Modifier.fillMaxWidth().padding(24.dp)
+                        )
+                    } else LazyColumn(
                         modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(bottom = 24.dp)
+                        contentPadding = PaddingValues(bottom = 24.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp)
                     ) {
-                        items(allKnownTags, key = { it }) { tag ->
+                        items(visibleTags, key = { it }) { tag ->
                             val count = notes.count { tag in it.tags() }
                             val isSelected = tag in selectedTags
                             Card(
@@ -2730,7 +2669,7 @@ fun TagNoteApp(
                                 )
                             ) {
                                 Row(
-                                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 15.dp),
+                                    Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Checkbox(
@@ -2912,7 +2851,7 @@ fun TagNoteApp(
                     )
                 }
             } else {
-                LazyColumn(contentPadding = PaddingValues(top = 2.dp, bottom = 120.dp)) {
+                LazyColumn(contentPadding = PaddingValues(top = 2.dp, bottom = 144.dp), verticalArrangement = Arrangement.spacedBy(1.dp)) {
                     items(shown, key = { it.id }) { note ->
                         SwipeableNoteCard(
                             note = note,
@@ -3076,7 +3015,7 @@ private fun SwipeableNoteCard(
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 7.dp)
+            .padding(vertical = 5.dp)
             .clip(cardShape)
             .then(
                 if (isSwiping) Modifier.background(MaterialTheme.colorScheme.errorContainer)
@@ -3139,7 +3078,7 @@ private fun SwipeableNoteCard(
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
             colors = CardDefaults.cardColors(containerColor = cardContainerColor)
         ) {
-            Column(Modifier.fillMaxWidth().padding(start = 17.dp, end = 9.dp, top = 13.dp, bottom = 13.dp)) {
+            Column(Modifier.fillMaxWidth().padding(start = 15.dp, end = 10.dp, top = 11.dp, bottom = 11.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     ClickableHashtagText(
                         text = note.text.ifBlank { "Медиа-заметка" },
