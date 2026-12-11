@@ -75,6 +75,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
@@ -2166,20 +2167,45 @@ fun TagNoteApp(
             modifier = Modifier.statusBarsPadding().navigationBarsPadding(),
             topBar = {
                 Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    TextButton(onClick = {
-                        showTags = false
-                        openedFromTagsList = false
-                    }) { Text("← Назад", color = primaryTextColor) }
-                    Text("Все теги", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = primaryTextColor)
+                    TextButton(
+                        onClick = {
+                            showTags = false
+                            openedFromTagsList = false
+                        },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                    ) {
+                        Text("← Назад", color = primaryTextColor, maxLines = 1, softWrap = false)
+                    }
+                    Text(
+                        "Все теги",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = primaryTextColor,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.padding(horizontal = 4.dp)
+                    )
                     Spacer(Modifier.weight(1f))
-                    TextButton(onClick = {
-                        newTagInput = ""
-                        showAddTagDialog = true
-                    }) { Text("Добавить", color = MaterialTheme.colorScheme.primary) }
-                    TextButton(onClick = { manageTags = true }) { Text("Изменить", color = MaterialTheme.colorScheme.primary) }
+                    TextButton(
+                        onClick = {
+                            newTagInput = ""
+                            showAddTagDialog = true
+                        },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                    ) {
+                        Text("Добавить", color = MaterialTheme.colorScheme.primary, maxLines = 1, softWrap = false)
+                    }
+                    TextButton(
+                        onClick = { manageTags = true },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                    ) {
+                        Text("Изменить", color = MaterialTheme.colorScheme.primary, maxLines = 1, softWrap = false)
+                    }
                 }
             }
         ) { tagPadding ->
@@ -2314,14 +2340,27 @@ fun TagNoteApp(
         Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 18.dp)) {
             Spacer(Modifier.height(14.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Image(
+                        painter = painterResource(id = R.drawable.ic_tagnote_header),
+                        contentDescription = "TagNote",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                    )
+                    Spacer(Modifier.width(10.dp))
                     Text(
                         "tagnote.",
                         style = MaterialTheme.typography.headlineMedium,
                         fontWeight = FontWeight.Bold,
-                        color = primaryTextColor
+                        color = primaryTextColor,
+                        maxLines = 1,
+                        softWrap = false
                     )
-
                 }
                 TextButton(onClick = { showTags = true }) {
                     Icon(Icons.Default.LocalOffer, contentDescription = null)
