@@ -17,6 +17,7 @@ import android.net.Uri
 import android.os.Build
 import android.service.quicksettings.TileService
 import android.os.Bundle
+import android.util.Base64
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -320,7 +321,9 @@ class NotesDb(context: Context) :
         }
     }
 
-    fun exportJson(): String {
+    data class ImportSummary(val notesCount: Int, val restoredMediaCount: Int, val missingMediaCount: Int)
+
+    fun exportJson(includeMedia: Boolean = true): String {
         val array = JSONArray()
         all().forEach { n ->
             val obj = JSONObject()
@@ -331,42 +334,143 @@ class NotesDb(context: Context) :
             if (n.imagePaths.isNotEmpty()) {
                 obj.put("imagePaths", JSONArray(n.imagePaths))
                 obj.put("imagePath", n.imagePaths.first())
+                if (includeMedia) {
+                    val packedImages = JSONArray()
+                    n.imagePaths.forEach { p ->
+                        val f = File(p)
+                        if (f.exists() && f.length() in 1L..(12L * 1024L * 1024L)) {
+                            try {
+                                val b64 = Base64.encodeToString(f.readBytes(), Base64.NO_WRAP)
+                                packedImages.put(
+                                    JSONObject()
+                                        .put("name", f.name)
+                                        .put("data", b64)
+                                )
+                            } catch (_: Exception) { }
+                        }
+                    }
+                    if (packedImages.length() > 0) obj.put("imagesBase64", packedImages)
+                }
             }
-            if (n.audioPath != null) obj.put("audioPath", n.audioPath)
+            if (n.audioPath != null) {
+                obj.put("audioPath", n.audioPath)
+                if (includeMedia) {
+                    val af = File(n.audioPath)
+                    if (af.exists() && af.length() in 1L..(15L * 1024L * 1024L)) {
+                        try {
+                            val b64 = Base64.encodeToString(af.readBytes(), Base64.NO_WRAP)
+                            obj.put(
+                                "audioBase64",
+                                JSONObject()
+                                    .put("name", af.name)
+                                    .put("data", b64)
+                            )
+                        } catch (_: Exception) { }
+                    }
+                }
+            }
             array.put(obj)
         }
-        return JSONObject().put("format", "TagNoteBackup").put("version", 6).put("notes", array).toString(2)
+        return JSONObject()
+            .put("format", "TagNoteBackup")
+            .put("version", 7)
+            .put("mediaEmbedded", includeMedia)
+            .put("notes", array)
+            .toString(2)
     }
 
-    fun importJson(json: String): Int {
+    fun importJson(json: String, filesDir: File): ImportSummary {
         val root = JSONObject(json)
         require(root.optString("format") == "TagNoteBackup") { "Это не резервная копия TagNote" }
         val array = root.getJSONArray("notes")
+        val mediaDir = File(filesDir, "note_media").apply { mkdirs() }
+        val voiceDir = File(filesDir, "voice_notes").apply { mkdirs() }
+
         var count = 0
+        var restoredMedia = 0
+        var missingMedia = 0
+
         writableDatabase.beginTransaction()
         try {
             for (i in 0 until array.length()) {
                 val item = array.getJSONObject(i)
                 val text = item.optString("text").trim()
-                val singleImg = if (item.has("imagePath") && !item.isNull("imagePath")) item.optString("imagePath") else null
-                val multiJson = if (item.has("imagePaths") && !item.isNull("imagePaths")) item.getJSONArray("imagePaths").toString() else null
-                val imgs = decodeImagePaths(multiJson, singleImg)
-                val aud = if (item.has("audioPath") && !item.isNull("audioPath")) item.optString("audioPath") else null
-                if (text.isNotEmpty() || imgs.isNotEmpty() || aud != null) {
+
+                val resolvedImages = mutableListOf<String>()
+                if (item.has("imagesBase64") && !item.isNull("imagesBase64")) {
+                    val packedArr = item.getJSONArray("imagesBase64")
+                    for (j in 0 until packedArr.length()) {
+                        val imgObj = packedArr.optJSONObject(j) ?: continue
+                        val b64 = imgObj.optString("data")
+                        if (b64.isNotEmpty()) {
+                            try {
+                                val bytes = Base64.decode(b64, Base64.DEFAULT)
+                                val outFile = File(mediaDir, "imp_${System.currentTimeMillis()}_${i}_$j.jpg")
+                                outFile.writeBytes(bytes)
+                                resolvedImages.add(outFile.absolutePath)
+                                restoredMedia++
+                            } catch (_: Exception) {
+                                missingMedia++
+                            }
+                        }
+                    }
+                }
+                if (resolvedImages.isEmpty()) {
+                    val singleImg = if (item.has("imagePath") && !item.isNull("imagePath")) item.optString("imagePath") else null
+                    val multiJson = if (item.has("imagePaths") && !item.isNull("imagePaths")) item.getJSONArray("imagePaths").toString() else null
+                    val rawPaths = decodeImagePaths(multiJson, singleImg)
+                    rawPaths.forEach { p ->
+                        if (File(p).exists()) {
+                            resolvedImages.add(p)
+                            restoredMedia++
+                        } else {
+                            missingMedia++
+                        }
+                    }
+                }
+
+                var resolvedAudio: String? = null
+                if (item.has("audioBase64") && !item.isNull("audioBase64")) {
+                    val audObj = item.optJSONObject("audioBase64")
+                    val b64 = audObj?.optString("data").orEmpty()
+                    if (b64.isNotEmpty()) {
+                        try {
+                            val bytes = Base64.decode(b64, Base64.DEFAULT)
+                            val outAudio = File(voiceDir, "imp_voice_${System.currentTimeMillis()}_$i.m4a")
+                            outAudio.writeBytes(bytes)
+                            resolvedAudio = outAudio.absolutePath
+                            restoredMedia++
+                        } catch (_: Exception) {
+                            missingMedia++
+                        }
+                    }
+                } else if (item.has("audioPath") && !item.isNull("audioPath")) {
+                    val rawAud = item.optString("audioPath")
+                    if (rawAud.isNotBlank()) {
+                        if (File(rawAud).exists()) {
+                            resolvedAudio = rawAud
+                            restoredMedia++
+                        } else {
+                            missingMedia++
+                        }
+                    }
+                }
+
+                if (text.isNotEmpty() || resolvedImages.isNotEmpty() || resolvedAudio != null) {
                     val rem = if (item.has("reminderAt") && !item.isNull("reminderAt")) item.optLong("reminderAt") else null
                     val values = ContentValues().apply {
                         put("text", text)
                         put("updated_at", item.optLong("updatedAt", System.currentTimeMillis()))
                         put("pinned", if (item.optBoolean("pinned")) 1 else 0)
                         if (rem != null) put("reminder_at", rem) else putNull("reminder_at")
-                        if (imgs.isNotEmpty()) {
-                            put("image_path", imgs.first())
-                            put("image_paths", encodeImagePaths(imgs))
+                        if (resolvedImages.isNotEmpty()) {
+                            put("image_path", resolvedImages.first())
+                            put("image_paths", encodeImagePaths(resolvedImages))
                         } else {
                             putNull("image_path")
                             putNull("image_paths")
                         }
-                        if (aud != null) put("audio_path", aud) else putNull("audio_path")
+                        if (resolvedAudio != null) put("audio_path", resolvedAudio) else putNull("audio_path")
                     }
                     writableDatabase.insert("notes", null, values)
                     count++
@@ -376,7 +480,7 @@ class NotesDb(context: Context) :
         } finally {
             writableDatabase.endTransaction()
         }
-        return count
+        return ImportSummary(count, restoredMedia, missingMedia)
     }
 }
 
@@ -473,9 +577,14 @@ class MainActivity : ComponentActivity() {
     private val importLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri != null) try {
             val json = contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() } ?: return@registerForActivityResult
-            val count = db.importJson(json)
+            val res = db.importJson(json, filesDir)
             onImportedCallback?.invoke()
-            Toast.makeText(this, "Импортировано заметок: $count", Toast.LENGTH_LONG).show()
+            val msg = buildString {
+                append("Импортировано заметок: ${res.notesCount}")
+                if (res.restoredMediaCount > 0) append(", медиафайлов: ${res.restoredMediaCount}")
+                if (res.missingMediaCount > 0) append(" (не найдено файлов: ${res.missingMediaCount})")
+            }
+            Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
         } catch (e: Exception) {
             Toast.makeText(this, "Ошибка импорта: ${e.message}", Toast.LENGTH_LONG).show()
         }
@@ -2127,38 +2236,44 @@ fun TagNoteApp(
                 shape = RoundedCornerShape(16.dp)
             )
 
-            // Панель активного фильтра (несколько тегов, И/ИЛИ, без тегов)
-            if (hasActiveFilter()) {
+            // Панель быстрого фильтра в 1 тап: «Без тегов», выбор нескольких меток и режим И / ИЛИ
+            val untaggedCount = remember(notes) { notes.count { it.tags().isEmpty() } }
+            if (allKnownTags.isNotEmpty() || untaggedCount > 0 || hasActiveFilter()) {
                 Spacer(Modifier.height(8.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    if (untaggedOnly) {
-                        AssistChip(
-                            onClick = { untaggedOnly = false },
-                            label = { Text("Без тегов") },
-                            trailingIcon = { Icon(Icons.Default.Close, contentDescription = "Сбросить", modifier = Modifier.size(16.dp)) }
+                    if (selectedTags.size >= 2 && !untaggedOnly) {
+                        FilterChip(
+                            selected = matchAllTags,
+                            onClick = { matchAllTags = !matchAllTags },
+                            label = { Text(if (matchAllTags) "Режим: И" else "Режим: ИЛИ") }
                         )
-                    } else {
-                        if (selectedTags.size >= 2) {
-                            FilterChip(
-                                selected = matchAllTags,
-                                onClick = { matchAllTags = !matchAllTags },
-                                label = { Text(if (matchAllTags) "И" else "ИЛИ") }
-                            )
-                        }
-                        selectedTags.forEach { t ->
-                            AssistChip(
-                                onClick = { toggleTagFilter(t) },
-                                label = { Text(t) },
-                                trailingIcon = { Icon(Icons.Default.Close, contentDescription = "Убрать тег", modifier = Modifier.size(16.dp)) }
-                            )
-                        }
                     }
-                    TextButton(onClick = { clearAllFilters() }) {
-                        Text("Сброс")
+                    if (untaggedCount > 0 || untaggedOnly) {
+                        FilterChip(
+                            selected = untaggedOnly,
+                            onClick = {
+                                untaggedOnly = !untaggedOnly
+                                if (untaggedOnly) selectedTags = emptyList()
+                            },
+                            label = { Text("Без тегов ($untaggedCount)") }
+                        )
+                    }
+                    allKnownTags.forEach { t ->
+                        val active = t in selectedTags
+                        FilterChip(
+                            selected = active,
+                            onClick = { toggleTagFilter(t, fromTagsScreen = false) },
+                            label = { Text(t) }
+                        )
+                    }
+                    if (hasActiveFilter()) {
+                        TextButton(onClick = { clearAllFilters() }) {
+                            Text("Сброс")
+                        }
                     }
                 }
             }
@@ -2432,6 +2547,21 @@ private fun SwipeableNoteCard(
                             }
                         }
                     }
+                }
+
+                val missingImagesCount = note.imagePaths.size - validImages.size
+                val missingAudio = note.audioPath != null && !File(note.audioPath).exists()
+                if (missingImagesCount > 0 || missingAudio) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = buildString {
+                            append("⚠ Медиафайл не найден на устройстве")
+                            if (missingImagesCount > 0) append(" (фото: $missingImagesCount)")
+                            if (missingAudio) append(" (аудио)")
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
                 }
 
                 // Несколько картинок в карточке заметки
