@@ -339,11 +339,21 @@ class MainActivity : ComponentActivity() {
                 } else null
             }
 
-            val baseScheme = if (dark) darkColorScheme() else lightColorScheme()
+            val baseScheme = if (dark) {
+                darkColorScheme(
+                    background = Color(0xFF0F1115),
+                    onBackground = Color(0xFFF3F4F6),
+                    surface = Color(0xFF171A21),
+                    onSurface = Color(0xFFF3F4F6),
+                    surfaceVariant = Color(0xFF222630),
+                    onSurfaceVariant = Color(0xFFC7CDD6),
+                    outlineVariant = Color(0xFF343B48)
+                )
+            } else lightColorScheme()
             val appScheme = if (wallpaperBitmap != null) {
                 baseScheme.copy(
                     background = Color.Transparent,
-                    surface = baseScheme.surface.copy(alpha = if (dark) 0.84f else 0.90f)
+                    surface = baseScheme.surface.copy(alpha = if (dark) 0.72f else 0.82f)
                 )
             } else baseScheme
 
@@ -1047,7 +1057,7 @@ fun TagNoteApp(
             Spacer(Modifier.height(14.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text("tagnote.", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+                    Text("tagnote.", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onBackground)
                     Text(
                         "Мысли. Теги. Ничего лишнего.",
                         style = MaterialTheme.typography.bodySmall,
@@ -1126,6 +1136,7 @@ fun TagNoteApp(
                     items(shown, key = { it.id }) { note ->
                         SwipeableNoteCard(
                             note = note,
+                            dark = dark,
                             onOpen = {
                                 editing = note
                                 editorValue = TextFieldValue(note.text, TextRange(note.text.length))
@@ -1152,6 +1163,7 @@ fun TagNoteApp(
 @Composable
 private fun SwipeableNoteCard(
     note: Note,
+    dark: Boolean,
     onOpen: () -> Unit,
     onTogglePin: () -> Unit,
     onRequestDelete: () -> Unit
@@ -1163,31 +1175,44 @@ private fun SwipeableNoteCard(
     val offsetX = remember(note.id) { Animatable(0f) }
     val cardShape = RoundedCornerShape(18.dp)
 
+    val isSwiping = offsetX.value > 0.5f
+    val solidCardColor = if (dark) Color(0xFF171A21) else Color(0xFFFFFFFF)
+    val cardContainerColor = if (isSwiping) {
+        solidCardColor
+    } else {
+        MaterialTheme.colorScheme.surface
+    }
+
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .padding(vertical = 6.dp)
             .clip(cardShape)
-            .background(MaterialTheme.colorScheme.errorContainer)
+            .then(
+                if (isSwiping) Modifier.background(MaterialTheme.colorScheme.errorContainer)
+                else Modifier
+            )
     ) {
-        Row(
-            modifier = Modifier
-                .align(Alignment.CenterStart)
-                .padding(start = 20.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Icon(
-                imageVector = Icons.Default.Delete,
-                contentDescription = "Удалить",
-                tint = MaterialTheme.colorScheme.onErrorContainer
-            )
-            Spacer(Modifier.width(8.dp))
-            Text(
-                text = "Удалить",
-                color = MaterialTheme.colorScheme.onErrorContainer,
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = FontWeight.SemiBold
-            )
+        if (isSwiping) {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .padding(start = 20.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Delete,
+                    contentDescription = "Удалить",
+                    tint = MaterialTheme.colorScheme.onErrorContainer
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = "Удалить",
+                    color = MaterialTheme.colorScheme.onErrorContainer,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
         }
 
         Card(
@@ -1222,7 +1247,7 @@ private fun SwipeableNoteCard(
                 .clickable { onOpen() },
             shape = cardShape,
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+            colors = CardDefaults.cardColors(containerColor = cardContainerColor)
         ) {
             Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 12.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
