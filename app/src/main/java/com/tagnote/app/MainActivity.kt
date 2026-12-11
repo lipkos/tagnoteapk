@@ -1367,6 +1367,24 @@ fun TagNoteApp(
         return
     }
 
+    var customTags by remember { mutableStateOf(prefs.customTags) }
+    var showAddTagDialog by remember { mutableStateOf(false) }
+    var newTagInput by remember { mutableStateOf("") }
+
+    fun saveCustomTags(updated: List<String>) {
+        val clean = updated.map { it.trim().lowercase() }.filter { it.isNotEmpty() }.distinct().sorted()
+        customTags = clean
+        prefs.customTags = clean
+    }
+
+    val allKnownTags = remember(notes, customTags) {
+        (notes.flatMap { it.tags() } + customTags)
+            .map { it.trim().lowercase() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .sorted()
+    }
+
     if (notePendingDelete != null) {
         val target = notePendingDelete!!
         AlertDialog(
@@ -1439,48 +1457,6 @@ fun TagNoteApp(
         )
     }
 
-    if (manageTags) {
-        val currentTags = notes.flatMap { it.tags() }.distinct().sorted()
-        AlertDialog(
-            onDismissRequest = { manageTags = false },
-            title = { Text("Управление тегами") },
-            text = {
-                if (currentTags.isEmpty()) Text("Пока нет тегов. Добавьте #тег в любую заметку.")
-                else LazyColumn(modifier = Modifier.heightIn(max = 420.dp)) {
-                    items(currentTags) { tag ->
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Text(tag, Modifier.weight(1f), color = MaterialTheme.colorScheme.primary)
-                            TextButton(onClick = {
-                                tagName = tag.removePrefix("#")
-                                tagToEdit = tag
-                                manageTags = false
-                            }) { Text("Изменить") }
-                        }
-                    }
-                }
-            },
-            confirmButton = { TextButton(onClick = { manageTags = false }) { Text("Готово") } }
-        )
-    }
-
-    var customTags by remember { mutableStateOf(prefs.customTags) }
-    var showAddTagDialog by remember { mutableStateOf(false) }
-    var newTagInput by remember { mutableStateOf("") }
-
-    fun saveCustomTags(updated: List<String>) {
-        val clean = updated.map { it.trim().lowercase() }.filter { it.isNotEmpty() }.distinct().sorted()
-        customTags = clean
-        prefs.customTags = clean
-    }
-
-    val allKnownTags = remember(notes, customTags) {
-        (notes.flatMap { it.tags() } + customTags)
-            .map { it.trim().lowercase() }
-            .filter { it.isNotEmpty() }
-            .distinct()
-            .sorted()
-    }
-
     if (showAddTagDialog) {
         AlertDialog(
             onDismissRequest = { showAddTagDialog = false },
@@ -1524,6 +1500,32 @@ fun TagNoteApp(
             }
         )
     }
+
+
+    if (manageTags) {
+        val currentTags = notes.flatMap { it.tags() }.distinct().sorted()
+        AlertDialog(
+            onDismissRequest = { manageTags = false },
+            title = { Text("Управление тегами") },
+            text = {
+                if (currentTags.isEmpty()) Text("Пока нет тегов. Добавьте #тег в любую заметку.")
+                else LazyColumn(modifier = Modifier.heightIn(max = 420.dp)) {
+                    items(currentTags) { tag ->
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text(tag, Modifier.weight(1f), color = MaterialTheme.colorScheme.primary)
+                            TextButton(onClick = {
+                                tagName = tag.removePrefix("#")
+                                tagToEdit = tag
+                                manageTags = false
+                            }) { Text("Изменить") }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { manageTags = false }) { Text("Готово") } }
+        )
+    }
+
 
     // Пошаговый свайп назад:
     // 1) При активном фильтре -> возврат в «Все теги» (если заходили оттуда) или сброс фильтра на общую ленту
