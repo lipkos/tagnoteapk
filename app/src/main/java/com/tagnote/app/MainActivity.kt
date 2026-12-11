@@ -28,6 +28,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -40,10 +41,10 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Alarm
+import androidx.compose.material.icons.filled.ArrowBackIosNew
 import androidx.compose.material.icons.filled.ArrowForwardIos
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.LocalOffer
 import androidx.compose.material.icons.filled.Mic
@@ -75,7 +76,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.OffsetMapping
@@ -103,7 +106,7 @@ data class Note(
     val updatedAt: Long,
     val pinned: Boolean,
     val reminderAt: Long? = null,
-    val imagePath: String? = null,
+    val imagePaths: List<String> = emptyList(),
     val audioPath: String? = null,
     val deletedAt: Long? = null
 ) {
@@ -111,8 +114,31 @@ data class Note(
         .map { it.value.lowercase() }.distinct().toList()
 }
 
+private fun encodeImagePaths(paths: List<String>): String? {
+    val clean = paths.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+    if (clean.isEmpty()) return null
+    return JSONArray(clean).toString()
+}
+
+private fun decodeImagePaths(rawJson: String?, legacySingle: String?): List<String> {
+    val result = mutableListOf<String>()
+    if (!rawJson.isNullOrBlank()) {
+        try {
+            val arr = JSONArray(rawJson)
+            for (i in 0 until arr.length()) {
+                val p = arr.optString(i).trim()
+                if (p.isNotEmpty() && p !in result) result.add(p)
+            }
+        } catch (_: Exception) { }
+    }
+    if (!legacySingle.isNullOrBlank() && legacySingle.trim() !in result) {
+        result.add(legacySingle.trim())
+    }
+    return result
+}
+
 class NotesDb(context: Context) :
-    SQLiteOpenHelper(context, "tagnote.db", null, 5) {
+    SQLiteOpenHelper(context, "tagnote.db", null, 6) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
             "CREATE TABLE notes (" +
@@ -122,6 +148,7 @@ class NotesDb(context: Context) :
                 "pinned INTEGER NOT NULL DEFAULT 0, " +
                 "reminder_at INTEGER, " +
                 "image_path TEXT, " +
+                "image_paths TEXT, " +
                 "audio_path TEXT, " +
                 "deleted_at INTEGER" +
             ")"
@@ -142,22 +169,48 @@ class NotesDb(context: Context) :
         if (oldVersion < 5) {
             db.execSQL("ALTER TABLE notes ADD COLUMN deleted_at INTEGER")
         }
+        if (oldVersion < 6) {
+            db.execSQL("ALTER TABLE notes ADD COLUMN image_paths TEXT")
+            db.rawQuery("SELECT id, image_path FROM notes WHERE image_path IS NOT NULL", null).use { c ->
+                while (c.moveToNext()) {
+                    val id = c.getLong(0)
+                    val single = c.getString(1)
+                    val encoded = encodeImagePaths(listOfNotNull(single))
+                    if (encoded != null) {
+                        val cv = ContentValues().apply { put("image_paths", encoded) }
+                        db.update("notes", cv, "id=?", arrayOf(id.toString()))
+                    }
+                }
+            }
+        }
     }
 
     private fun readNotesWhere(whereClause: String? = null, orderBy: String): List<Note> {
         val out = mutableListOf<Note>()
         val sql = buildString {
-            append("SELECT id,text,updated_at,pinned,reminder_at,image_path,audio_path,deleted_at FROM notes")
+            append("SELECT id,text,updated_at,pinned,reminder_at,image_path,image_paths,audio_path,deleted_at FROM notes")
             if (whereClause != null) append(" WHERE $whereClause")
             append(" ORDER BY $orderBy")
         }
         readableDatabase.rawQuery(sql, null).use { c ->
             while (c.moveToNext()) {
                 val rem = if (c.isNull(4)) null else c.getLong(4)
-                val img = if (c.isNull(5)) null else c.getString(5)
-                val aud = if (c.isNull(6)) null else c.getString(6)
-                val del = if (c.isNull(7)) null else c.getLong(7)
-                out.add(Note(c.getLong(0), c.getString(1), c.getLong(2), c.getInt(3) == 1, rem, img, aud, del))
+                val singleImg = if (c.isNull(5)) null else c.getString(5)
+                val multiImgJson = if (c.isNull(6)) null else c.getString(6)
+                val aud = if (c.isNull(7)) null else c.getString(7)
+                val del = if (c.isNull(8)) null else c.getLong(8)
+                out.add(
+                    Note(
+                        id = c.getLong(0),
+                        text = c.getString(1),
+                        updatedAt = c.getLong(2),
+                        pinned = c.getInt(3) == 1,
+                        reminderAt = rem,
+                        imagePaths = decodeImagePaths(multiImgJson, singleImg),
+                        audioPath = aud,
+                        deletedAt = del
+                    )
+                )
             }
         }
         return out
@@ -178,16 +231,19 @@ class NotesDb(context: Context) :
         text: String,
         pinned: Boolean = false,
         reminderAt: Long? = null,
-        imagePath: String? = null,
+        imagePaths: List<String> = emptyList(),
         audioPath: String? = null
     ): Long {
+        val cleanImages = imagePaths.filter { it.isNotBlank() }.distinct()
         val values = ContentValues().apply {
             put("text", text.trim())
             put("updated_at", System.currentTimeMillis())
             put("pinned", if (pinned) 1 else 0)
             putNull("deleted_at")
             if (reminderAt != null) put("reminder_at", reminderAt) else putNull("reminder_at")
-            if (imagePath != null) put("image_path", imagePath) else putNull("image_path")
+            if (cleanImages.isNotEmpty()) put("image_path", cleanImages.first()) else putNull("image_path")
+            val encodedList = encodeImagePaths(cleanImages)
+            if (encodedList != null) put("image_paths", encodedList) else putNull("image_paths")
             if (audioPath != null) put("audio_path", audioPath) else putNull("audio_path")
         }
         if (id == null || id < 0) return writableDatabase.insert("notes", null, values)
@@ -221,10 +277,12 @@ class NotesDb(context: Context) :
     }
 
     fun deletePermanently(id: Long) {
-        readableDatabase.rawQuery("SELECT image_path,audio_path FROM notes WHERE id=?", arrayOf(id.toString())).use { c ->
+        readableDatabase.rawQuery("SELECT image_path,image_paths,audio_path FROM notes WHERE id=?", arrayOf(id.toString())).use { c ->
             if (c.moveToFirst()) {
-                if (!c.isNull(0)) c.getString(0)?.let { File(it).delete() }
-                if (!c.isNull(1)) c.getString(1)?.let { File(it).delete() }
+                val singleImg = if (c.isNull(0)) null else c.getString(0)
+                val multiJson = if (c.isNull(1)) null else c.getString(1)
+                decodeImagePaths(multiJson, singleImg).forEach { File(it).delete() }
+                if (!c.isNull(2)) c.getString(2)?.let { File(it).delete() }
             }
         }
         writableDatabase.delete("notes", "id=?", arrayOf(id.toString()))
@@ -232,7 +290,7 @@ class NotesDb(context: Context) :
 
     fun emptyTrash() {
         trashed().forEach { note ->
-            note.imagePath?.let { File(it).delete() }
+            note.imagePaths.forEach { File(it).delete() }
             note.audioPath?.let { File(it).delete() }
         }
         writableDatabase.delete("notes", "deleted_at IS NOT NULL", null)
@@ -269,11 +327,14 @@ class NotesDb(context: Context) :
                 .put("updatedAt", n.updatedAt)
                 .put("pinned", n.pinned)
             if (n.reminderAt != null) obj.put("reminderAt", n.reminderAt)
-            if (n.imagePath != null) obj.put("imagePath", n.imagePath)
+            if (n.imagePaths.isNotEmpty()) {
+                obj.put("imagePaths", JSONArray(n.imagePaths))
+                obj.put("imagePath", n.imagePaths.first())
+            }
             if (n.audioPath != null) obj.put("audioPath", n.audioPath)
             array.put(obj)
         }
-        return JSONObject().put("format", "TagNoteBackup").put("version", 5).put("notes", array).toString(2)
+        return JSONObject().put("format", "TagNoteBackup").put("version", 6).put("notes", array).toString(2)
     }
 
     fun importJson(json: String): Int {
@@ -286,16 +347,24 @@ class NotesDb(context: Context) :
             for (i in 0 until array.length()) {
                 val item = array.getJSONObject(i)
                 val text = item.optString("text").trim()
-                val img = if (item.has("imagePath") && !item.isNull("imagePath")) item.optString("imagePath") else null
+                val singleImg = if (item.has("imagePath") && !item.isNull("imagePath")) item.optString("imagePath") else null
+                val multiJson = if (item.has("imagePaths") && !item.isNull("imagePaths")) item.getJSONArray("imagePaths").toString() else null
+                val imgs = decodeImagePaths(multiJson, singleImg)
                 val aud = if (item.has("audioPath") && !item.isNull("audioPath")) item.optString("audioPath") else null
-                if (text.isNotEmpty() || img != null || aud != null) {
+                if (text.isNotEmpty() || imgs.isNotEmpty() || aud != null) {
                     val rem = if (item.has("reminderAt") && !item.isNull("reminderAt")) item.optLong("reminderAt") else null
                     val values = ContentValues().apply {
                         put("text", text)
                         put("updated_at", item.optLong("updatedAt", System.currentTimeMillis()))
                         put("pinned", if (item.optBoolean("pinned")) 1 else 0)
                         if (rem != null) put("reminder_at", rem) else putNull("reminder_at")
-                        if (img != null) put("image_path", img) else putNull("image_path")
+                        if (imgs.isNotEmpty()) {
+                            put("image_path", imgs.first())
+                            put("image_paths", encodeImagePaths(imgs))
+                        } else {
+                            putNull("image_path")
+                            putNull("image_paths")
+                        }
                         if (aud != null) put("audio_path", aud) else putNull("audio_path")
                     }
                     writableDatabase.insert("notes", null, values)
@@ -423,7 +492,7 @@ class MainActivity : ComponentActivity() {
         if (uri != null) {
             try {
                 val mediaDir = File(filesDir, "note_media").apply { mkdirs() }
-                val destFile = File(mediaDir, "img_${System.currentTimeMillis()}.jpg")
+                val destFile = File(mediaDir, "img_${System.currentTimeMillis()}_${(100..999).random()}.jpg")
                 contentResolver.openInputStream(uri)?.use { input ->
                     destFile.outputStream().use { output -> input.copyTo(output) }
                 }
@@ -620,14 +689,19 @@ fun TagNoteApp(
     var notes by remember { mutableStateOf(db.all()) }
     var trashedNotes by remember { mutableStateOf(db.trashed()) }
     var search by remember { mutableStateOf("") }
-    var selectedTag by remember { mutableStateOf<String?>(null) }
+
+    // Расширенный фильтр по тегам: несколько тегов, режим И / ИЛИ и фильтр «Без тегов»
+    var selectedTags by remember { mutableStateOf<List<String>>(emptyList()) }
+    var matchAllTags by remember { mutableStateOf(false) } // false = ИЛИ, true = И
+    var untaggedOnly by remember { mutableStateOf(false) }
     var openedFromTagsList by remember { mutableStateOf(false) }
+
     var editing by remember { mutableStateOf<Note?>(null) }
     var editorValue by remember { mutableStateOf(TextFieldValue("")) }
     var editorId by remember { mutableStateOf<Long?>(null) }
     var editorPinned by remember { mutableStateOf(false) }
     var editorReminderAt by remember { mutableStateOf<Long?>(null) }
-    var editorImagePath by remember { mutableStateOf<String?>(null) }
+    var editorImagePaths by remember { mutableStateOf<List<String>>(emptyList()) }
     var editorAudioPath by remember { mutableStateOf<String?>(null) }
 
     // Состояние записи голоса с таймером
@@ -643,8 +717,8 @@ fun TagNoteApp(
     var audioDurationMs by remember { mutableIntStateOf(0) }
     var mediaPlayer by remember { mutableStateOf<MediaPlayer?>(null) }
 
-    // Полноэкранный просмотрщик картинки
-    var fullscreenImagePath by remember { mutableStateOf<String?>(null) }
+    // Полноэкранный просмотрщик нескольких картинок
+    var fullscreenGallery by remember { mutableStateOf<Pair<List<String>, Int>?>(null) }
 
     // Экраны и диалоги
     var menuOpen by remember { mutableStateOf(false) }
@@ -660,7 +734,26 @@ fun TagNoteApp(
     val primaryTextColor = if (dark) Color(0xFFF3F4F6) else MaterialTheme.colorScheme.onBackground
     val secondaryTextColor = if (dark) Color(0xFFD0D6E0) else MaterialTheme.colorScheme.onSurfaceVariant
 
+    fun hasActiveFilter(): Boolean = selectedTags.isNotEmpty() || untaggedOnly
 
+    fun clearAllFilters() {
+        selectedTags = emptyList()
+        untaggedOnly = false
+        openedFromTagsList = false
+    }
+
+    fun toggleTagFilter(tag: String, fromTagsScreen: Boolean = false) {
+        val norm = tag.lowercase()
+        untaggedOnly = false
+        selectedTags = if (norm in selectedTags) {
+            selectedTags - norm
+        } else {
+            selectedTags + norm
+        }
+        if (fromTagsScreen && selectedTags.isNotEmpty()) {
+            openedFromTagsList = true
+        }
+    }
 
     fun stopPlayback() {
         try {
@@ -733,7 +826,6 @@ fun TagNoteApp(
         } catch (_: Exception) { }
     }
 
-    // Обновление прогресса воспроизведения каждую секунду / 250 мс
     LaunchedEffect(playingAudioPath, isPausedAudio) {
         while (playingAudioPath != null) {
             val mp = mediaPlayer
@@ -749,7 +841,6 @@ fun TagNoteApp(
         }
     }
 
-    // Таймер записи голоса
     LaunchedEffect(isRecording) {
         if (isRecording) {
             recordingElapsedMs = 0
@@ -841,11 +932,10 @@ fun TagNoteApp(
     LaunchedEffect(refreshKey) { refresh(false) }
 
     fun hasNoteContent(): Boolean {
-        return editorValue.text.isNotBlank() || editorImagePath != null || editorAudioPath != null
+        return editorValue.text.isNotBlank() || editorImagePaths.isNotEmpty() || editorAudioPath != null
     }
 
-    // Автосохранение текста, закрепления, напоминания, картинки и голоса
-    LaunchedEffect(editing, editorValue.text, editorPinned, editorReminderAt, editorImagePath, editorAudioPath) {
+    LaunchedEffect(editing, editorValue.text, editorPinned, editorReminderAt, editorImagePaths, editorAudioPath) {
         if (editing != null && hasNoteContent()) {
             savedStatus = "Сохранение…"
             delay(650)
@@ -854,7 +944,7 @@ fun TagNoteApp(
                 text = editorValue.text,
                 pinned = editorPinned,
                 reminderAt = editorReminderAt,
-                imagePath = editorImagePath,
+                imagePaths = editorImagePaths,
                 audioPath = editorAudioPath
             )
             editorId = savedId
@@ -877,7 +967,7 @@ fun TagNoteApp(
                 text = editorValue.text,
                 pinned = editorPinned,
                 reminderAt = editorReminderAt,
-                imagePath = editorImagePath,
+                imagePaths = editorImagePaths,
                 audioPath = editorAudioPath
             )
             editorId = savedId
@@ -896,7 +986,7 @@ fun TagNoteApp(
         editorId = null
         editorPinned = false
         editorReminderAt = null
-        editorImagePath = null
+        editorImagePaths = emptyList()
         editorAudioPath = null
         savedStatus = "На устройстве"
     }
@@ -940,16 +1030,20 @@ fun TagNoteApp(
         }.show()
     }
 
-    // Полноэкранный просмотрщик картинки с масштабированием (пинч-зум) и перетаскиванием
-    if (fullscreenImagePath != null) {
-        val imgPath = fullscreenImagePath!!
-        val fullBitmap: ImageBitmap? = remember(imgPath) {
-            if (File(imgPath).exists()) BitmapFactory.decodeFile(imgPath)?.asImageBitmap() else null
+    // Полноэкранный просмотрщик нескольких картинок с переключением и пинч-зумом
+    if (fullscreenGallery != null) {
+        val (galleryPaths, startIndex) = fullscreenGallery!!
+        var currentIdx by remember(galleryPaths, startIndex) {
+            mutableIntStateOf(startIndex.coerceIn(0, (galleryPaths.size - 1).coerceAtLeast(0)))
         }
-        var scale by remember(imgPath) { mutableFloatStateOf(1f) }
-        var pan by remember(imgPath) { mutableStateOf(Offset.Zero) }
+        val currentPath = galleryPaths.getOrNull(currentIdx)
+        val fullBitmap: ImageBitmap? = remember(currentPath) {
+            if (currentPath != null && File(currentPath).exists()) BitmapFactory.decodeFile(currentPath)?.asImageBitmap() else null
+        }
+        var scale by remember(currentPath) { mutableFloatStateOf(1f) }
+        var pan by remember(currentPath) { mutableStateOf(Offset.Zero) }
 
-        BackHandler { fullscreenImagePath = null }
+        BackHandler { fullscreenGallery = null }
 
         Box(
             modifier = Modifier
@@ -965,7 +1059,7 @@ fun TagNoteApp(
                     contentScale = ContentScale.Fit,
                     modifier = Modifier
                         .fillMaxSize()
-                        .pointerInput(imgPath) {
+                        .pointerInput(currentPath) {
                             detectTransformGestures { _, panChange, zoomChange, _ ->
                                 val nextScale = (scale * zoomChange).coerceIn(1f, 5f)
                                 scale = nextScale
@@ -984,6 +1078,7 @@ fun TagNoteApp(
                         )
                 )
             }
+
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -992,28 +1087,65 @@ fun TagNoteApp(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                if (scale > 1.05f) {
-                    TextButton(onClick = {
-                        scale = 1f
-                        pan = Offset.Zero
-                    }) {
-                        Text("Сбросить масштаб", color = Color.White)
+                Text(
+                    text = if (galleryPaths.size > 1) "${currentIdx + 1} / ${galleryPaths.size}" else "",
+                    color = Color.White,
+                    style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.padding(start = 8.dp)
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (scale > 1.05f) {
+                        TextButton(onClick = {
+                            scale = 1f
+                            pan = Offset.Zero
+                        }) {
+                            Text("Сбросить масштаб", color = Color.White)
+                        }
                     }
-                } else {
-                    Spacer(Modifier.width(1.dp))
+                    IconButton(
+                        onClick = { fullscreenGallery = null },
+                        modifier = Modifier.background(Color.Black.copy(alpha = 0.55f), RoundedCornerShape(50))
+                    ) {
+                        Icon(Icons.Default.Close, contentDescription = "Закрыть просмотр", tint = Color.White)
+                    }
                 }
-                IconButton(
-                    onClick = { fullscreenImagePath = null },
-                    modifier = Modifier.background(Color.Black.copy(alpha = 0.55f), RoundedCornerShape(50))
+            }
+
+            if (galleryPaths.size > 1) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .align(Alignment.BottomCenter)
+                        .padding(16.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(Icons.Default.Close, contentDescription = "Закрыть просмотр", tint = Color.White)
+                    IconButton(
+                        onClick = {
+                            currentIdx = (currentIdx - 1 + galleryPaths.size) % galleryPaths.size
+                            scale = 1f
+                            pan = Offset.Zero
+                        },
+                        modifier = Modifier.background(Color.Black.copy(alpha = 0.6f), RoundedCornerShape(50))
+                    ) {
+                        Icon(Icons.Default.ArrowBackIosNew, contentDescription = "Назад", tint = Color.White)
+                    }
+                    IconButton(
+                        onClick = {
+                            currentIdx = (currentIdx + 1) % galleryPaths.size
+                            scale = 1f
+                            pan = Offset.Zero
+                        },
+                        modifier = Modifier.background(Color.Black.copy(alpha = 0.6f), RoundedCornerShape(50))
+                    ) {
+                        Icon(Icons.Default.ArrowForwardIos, contentDescription = "Далее", tint = Color.White)
+                    }
                 }
             }
         }
         return
     }
 
-    // Диалог подтверждения отправки в корзину при свайпе слева направо
     if (notePendingDelete != null) {
         val target = notePendingDelete!!
         AlertDialog(
@@ -1036,7 +1168,7 @@ fun TagNoteApp(
                         editorId = null
                         editorPinned = false
                         editorReminderAt = null
-                        editorImagePath = null
+                        editorImagePaths = emptyList()
                         editorAudioPath = null
                     }
                     notePendingDelete = null
@@ -1075,7 +1207,7 @@ fun TagNoteApp(
                     db.replaceTag(tagToEdit!!, clean.takeIf { it.isNotBlank() }?.let { "#$it" })
                     tagToEdit = null
                     refresh(triggerBackup = true)
-                    if (selectedTag != null) selectedTag = null
+                    clearAllFilters()
                 }) { Text("Сохранить") }
             },
             dismissButton = { TextButton(onClick = { tagToEdit = null }) { Text("Отмена") } }
@@ -1109,12 +1241,12 @@ fun TagNoteApp(
     val allKnownTags = remember(notes) { notes.flatMap { it.tags() }.distinct().sorted() }
 
     // Пошаговый свайп назад:
-    // 1) Из отфильтрованного по тегу списка -> возврат в экран «Все теги» (если заходили оттуда), затем на главную
-    BackHandler(enabled = editing == null && !showSettings && !showTrash && !showTags && selectedTag != null) {
-        selectedTag = null
-        if (openedFromTagsList) {
+    // 1) При активном фильтре -> возврат в «Все теги» (если заходили оттуда) или сброс фильтра на общую ленту
+    BackHandler(enabled = editing == null && !showSettings && !showTrash && !showTags && hasActiveFilter()) {
+        val wasFromTags = openedFromTagsList
+        clearAllFilters()
+        if (wasFromTags) {
             showTags = true
-            openedFromTagsList = false
         }
     }
 
@@ -1135,7 +1267,6 @@ fun TagNoteApp(
         showSettings = false
     }
 
-    // Экран корзины удалённых заметок
     if (showTrash) {
         Scaffold(
             containerColor = Color.Transparent,
@@ -1356,12 +1487,12 @@ fun TagNoteApp(
         return
     }
 
-    // Экран редактора заметки (текст + картинка + голосовая заметка с таймером и прогрессом + напоминание)
+    // Экран редактора заметки (текст + несколько картинок + голосовая заметка + напоминание)
     if (editing != null) {
         BackHandler { closeEditor() }
         val focusRequester = remember { FocusRequester() }
         LaunchedEffect(Unit) {
-            if (editorValue.text.isEmpty() && editorImagePath == null && editorAudioPath == null) {
+            if (editorValue.text.isEmpty() && editorImagePaths.isEmpty() && editorAudioPath == null) {
                 focusRequester.requestFocus()
             }
         }
@@ -1373,11 +1504,6 @@ fun TagNoteApp(
         val suggestions = remember(activePrefix, allKnownTags) {
             if (activePrefix == null) emptyList()
             else allKnownTags.filter { it.startsWith(activePrefix) && it != activePrefix }.take(10)
-        }
-
-        val attachedBitmap: ImageBitmap? = remember(editorImagePath) {
-            val p = editorImagePath
-            if (p != null && File(p).exists()) BitmapFactory.decodeFile(p)?.asImageBitmap() else null
         }
 
         Column(
@@ -1398,16 +1524,15 @@ fun TagNoteApp(
                 )
                 IconButton(onClick = {
                     onPickNoteImage { newPath ->
-                        if (editorImagePath != null && editorImagePath != newPath) {
-                            File(editorImagePath!!).delete()
+                        if (newPath !in editorImagePaths) {
+                            editorImagePaths = editorImagePaths + newPath
                         }
-                        editorImagePath = newPath
                     }
                 }) {
                     Icon(
                         imageVector = Icons.Default.Image,
                         contentDescription = "Добавить картинку",
-                        tint = if (editorImagePath != null) MaterialTheme.colorScheme.primary else primaryTextColor
+                        tint = if (editorImagePaths.isNotEmpty()) MaterialTheme.colorScheme.primary else primaryTextColor
                     )
                 }
                 IconButton(onClick = {
@@ -1450,7 +1575,7 @@ fun TagNoteApp(
                         editorId = null
                         editorPinned = false
                         editorReminderAt = null
-                        editorImagePath = null
+                        editorImagePaths = emptyList()
                         editorAudioPath = null
                         savedStatus = "На устройстве"
                         Toast.makeText(context, "Перемещено в корзину", Toast.LENGTH_SHORT).show()
@@ -1537,32 +1662,48 @@ fun TagNoteApp(
                 }
             }
 
-            if (attachedBitmap != null) {
-                Box(
+            // Полоса прикреплённых картинок (несколько фото в одной заметке)
+            val validEditorImages = editorImagePaths.filter { File(it).exists() }
+            if (validEditorImages.isNotEmpty()) {
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 220.dp)
-                        .padding(bottom = 8.dp)
-                        .clip(RoundedCornerShape(16.dp))
-                        .clickable { fullscreenImagePath = editorImagePath }
+                        .horizontalScroll(rememberScrollState())
+                        .padding(bottom = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Image(
-                        bitmap = attachedBitmap,
-                        contentDescription = "Прикреплённая картинка",
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxWidth().height(210.dp)
-                    )
-                    IconButton(
-                        onClick = {
-                            editorImagePath?.let { File(it).delete() }
-                            editorImagePath = null
-                        },
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(6.dp)
-                            .background(Color.Black.copy(alpha = 0.55f), RoundedCornerShape(50))
-                    ) {
-                        Icon(Icons.Default.Close, contentDescription = "Убрать картинку", tint = Color.White)
+                    validEditorImages.forEachIndexed { idx, imgPath ->
+                        val bmp: ImageBitmap? = remember(imgPath) {
+                            BitmapFactory.decodeFile(imgPath)?.asImageBitmap()
+                        }
+                        if (bmp != null) {
+                            Box(
+                                modifier = Modifier
+                                    .size(width = 148.dp, height = 148.dp)
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .clickable { fullscreenGallery = validEditorImages to idx }
+                            ) {
+                                Image(
+                                    bitmap = bmp,
+                                    contentDescription = "Картинка ${idx + 1}",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                                IconButton(
+                                    onClick = {
+                                        File(imgPath).delete()
+                                        editorImagePaths = editorImagePaths.filterNot { it == imgPath }
+                                    },
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .size(32.dp)
+                                        .padding(4.dp)
+                                        .background(Color.Black.copy(alpha = 0.6f), RoundedCornerShape(50))
+                                ) {
+                                    Icon(Icons.Default.Close, contentDescription = "Убрать картинку", tint = Color.White, modifier = Modifier.size(16.dp))
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -1608,9 +1749,9 @@ fun TagNoteApp(
                 visualTransformation = HashtagTransformation(MaterialTheme.colorScheme.primary),
                 decorationBox = { inner ->
                     Box {
-                        if (editorValue.text.isEmpty() && attachedBitmap == null && editorAudioPath == null) {
+                        if (editorValue.text.isEmpty() && validEditorImages.isEmpty() && editorAudioPath == null) {
                             Text(
-                                "Начните писать…\n\nДобавьте #тег, картинку, голос или напоминание.",
+                                "Начните писать…\n\nДобавьте #тег, несколько картинок, голос или напоминание.",
                                 color = secondaryTextColor,
                                 style = MaterialTheme.typography.bodyLarge
                             )
@@ -1657,9 +1798,18 @@ fun TagNoteApp(
         return
     }
 
-    val shown = notes.filter {
-        (selectedTag == null || selectedTag in it.tags()) &&
-        (search.isBlank() || it.text.contains(search, true) || it.tags().any { t -> t.contains(search, true) })
+    val shown = notes.filter { note ->
+        val noteTags = note.tags()
+        val tagMatches = when {
+            untaggedOnly -> noteTags.isEmpty()
+            selectedTags.isEmpty() -> true
+            matchAllTags -> selectedTags.all { it in noteTags }
+            else -> selectedTags.any { it in noteTags }
+        }
+        val searchMatches = search.isBlank() ||
+            note.text.contains(search, true) ||
+            noteTags.any { t -> t.contains(search, true) }
+        tagMatches && searchMatches
     }
 
     if (showTags) {
@@ -1681,46 +1831,107 @@ fun TagNoteApp(
                 }
             }
         ) { tagPadding ->
-            if (allKnownTags.isEmpty()) {
-                Column(
-                    Modifier.fillMaxSize().padding(tagPadding).padding(24.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(tagPadding)
+                    .padding(horizontal = 16.dp)
+            ) {
+                // Быстрые режимы фильтрации: «Без тегов» и переключатель «И / ИЛИ»
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(Icons.Default.LocalOffer, contentDescription = null, tint = secondaryTextColor)
-                    Spacer(Modifier.height(12.dp))
-                    Text("Пока нет тегов", style = MaterialTheme.typography.titleMedium, color = primaryTextColor)
-                    Text("Добавьте #тег в любую заметку — он появится здесь.", color = secondaryTextColor)
+                    FilterChip(
+                        selected = untaggedOnly,
+                        onClick = {
+                            untaggedOnly = !untaggedOnly
+                            if (untaggedOnly) selectedTags = emptyList()
+                        },
+                        label = { Text("Без тегов (${notes.count { it.tags().isEmpty() }})") }
+                    )
+                    if (selectedTags.size >= 2) {
+                        FilterChip(
+                            selected = matchAllTags,
+                            onClick = { matchAllTags = !matchAllTags },
+                            label = { Text(if (matchAllTags) "Режим: И" else "Режим: ИЛИ") }
+                        )
+                    }
+                    Spacer(Modifier.weight(1f))
+                    if (hasActiveFilter()) {
+                        TextButton(onClick = {
+                            clearAllFilters()
+                            showTags = false
+                        }) {
+                            Text("Показать ленту (${shown.size})")
+                        }
+                    }
                 }
-            } else {
-                LazyColumn(
-                    modifier = Modifier.fillMaxSize().padding(tagPadding).padding(horizontal = 16.dp),
-                    contentPadding = PaddingValues(bottom = 24.dp)
-                ) {
-                    items(allKnownTags, key = { it }) { tag ->
-                        val count = notes.count { tag in it.tags() }
-                        Card(
-                            modifier = Modifier.fillMaxWidth().padding(vertical = 5.dp).clickable {
-                                selectedTag = tag
-                                search = ""
-                                openedFromTagsList = true
-                                showTags = false
-                            },
-                            shape = RoundedCornerShape(16.dp),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-                        ) {
-                            Row(
-                                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 15.dp),
-                                verticalAlignment = Alignment.CenterVertically
+
+                if (allKnownTags.isEmpty()) {
+                    Column(
+                        Modifier.fillMaxSize().padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
+                    ) {
+                        Icon(Icons.Default.LocalOffer, contentDescription = null, tint = secondaryTextColor)
+                        Spacer(Modifier.height(12.dp))
+                        Text("Пока нет тегов", style = MaterialTheme.typography.titleMedium, color = primaryTextColor)
+                        Text("Добавьте #тег в любую заметку — он появится здесь.", color = secondaryTextColor)
+                    }
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(bottom = 24.dp)
+                    ) {
+                        items(allKnownTags, key = { it }) { tag ->
+                            val count = notes.count { tag in it.tags() }
+                            val isSelected = tag in selectedTags
+                            Card(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 5.dp)
+                                    .clickable {
+                                        toggleTagFilter(tag, fromTagsScreen = true)
+                                    },
+                                shape = RoundedCornerShape(16.dp),
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+                                ),
+                                colors = CardDefaults.cardColors(
+                                    containerColor = if (isSelected) {
+                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                                    } else {
+                                        MaterialTheme.colorScheme.surface
+                                    }
+                                )
                             ) {
-                                Icon(Icons.Default.LocalOffer, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                                Spacer(Modifier.width(12.dp))
-                                Column(Modifier.weight(1f)) {
-                                    Text(tag, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)
-                                    Text("$count ${if (count == 1) "заметка" else if (count in 2..4) "заметки" else "заметок"}", style = MaterialTheme.typography.bodySmall, color = secondaryTextColor)
+                                Row(
+                                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 15.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Checkbox(
+                                        checked = isSelected,
+                                        onCheckedChange = { toggleTagFilter(tag, fromTagsScreen = true) }
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Column(Modifier.weight(1f)) {
+                                        Text(tag, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)
+                                        Text("$count ${if (count == 1) "заметка" else if (count in 2..4) "заметки" else "заметок"}", style = MaterialTheme.typography.bodySmall, color = secondaryTextColor)
+                                    }
+                                    TextButton(onClick = {
+                                        untaggedOnly = false
+                                        selectedTags = listOf(tag)
+                                        search = ""
+                                        openedFromTagsList = true
+                                        showTags = false
+                                    }) {
+                                        Text("Открыть")
+                                        Icon(Icons.Default.ArrowForwardIos, contentDescription = null, modifier = Modifier.size(14.dp))
+                                    }
                                 }
-                                Icon(Icons.Default.ArrowForwardIos, contentDescription = "Открыть заметки", tint = secondaryTextColor)
                             }
                         }
                     }
@@ -1736,13 +1947,13 @@ fun TagNoteApp(
         modifier = Modifier.statusBarsPadding().navigationBarsPadding(),
         floatingActionButton = {
             FloatingActionButton(onClick = {
-                editing = Note(-1, "", System.currentTimeMillis(), false, null, null, null)
-                val initial = if (selectedTag != null) "$selectedTag " else ""
+                editing = Note(-1, "", System.currentTimeMillis(), false, null, emptyList(), null)
+                val initial = if (selectedTags.isNotEmpty()) selectedTags.joinToString(" ") + " " else ""
                 editorValue = TextFieldValue(initial, TextRange(initial.length))
                 editorId = null
                 editorPinned = false
                 editorReminderAt = null
-                editorImagePath = null
+                editorImagePaths = emptyList()
                 editorAudioPath = null
                 savedStatus = "Черновик"
             }) { Icon(Icons.Default.Add, contentDescription = "Новая заметка") }
@@ -1811,25 +2022,43 @@ fun TagNoteApp(
                 singleLine = true,
                 shape = RoundedCornerShape(16.dp)
             )
-            if (selectedTag != null) {
+
+            // Панель активного фильтра (несколько тегов, И/ИЛИ, без тегов)
+            if (hasActiveFilter()) {
                 Spacer(Modifier.height(8.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    AssistChip(
-                        onClick = {
-                            selectedTag = null
-                            openedFromTagsList = false
-                        },
-                        label = { Text("Фильтр: $selectedTag") },
-                        trailingIcon = { Icon(Icons.Default.Close, contentDescription = "Сбросить фильтр", modifier = Modifier.size(16.dp)) }
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    TextButton(onClick = {
-                        selectedTag = null
-                        openedFromTagsList = false
-                        showTags = true
-                    }) { Text("Все теги") }
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (untaggedOnly) {
+                        AssistChip(
+                            onClick = { untaggedOnly = false },
+                            label = { Text("Без тегов") },
+                            trailingIcon = { Icon(Icons.Default.Close, contentDescription = "Сбросить", modifier = Modifier.size(16.dp)) }
+                        )
+                    } else {
+                        if (selectedTags.size >= 2) {
+                            FilterChip(
+                                selected = matchAllTags,
+                                onClick = { matchAllTags = !matchAllTags },
+                                label = { Text(if (matchAllTags) "И" else "ИЛИ") }
+                            )
+                        }
+                        selectedTags.forEach { t ->
+                            AssistChip(
+                                onClick = { toggleTagFilter(t) },
+                                label = { Text(t) },
+                                trailingIcon = { Icon(Icons.Default.Close, contentDescription = "Убрать тег", modifier = Modifier.size(16.dp)) }
+                            )
+                        }
+                    }
+                    TextButton(onClick = { clearAllFilters() }) {
+                        Text("Сброс")
+                    }
                 }
             }
+
             Spacer(Modifier.height(8.dp))
             if (shown.isEmpty()) {
                 Column(
@@ -1861,10 +2090,9 @@ fun TagNoteApp(
                             audioDurationMs = audioDurationMs,
                             onTogglePlayAudio = { togglePlayAudio(it) },
                             onSeekAudio = { seekAudio(it) },
-                            onOpenImageFullscreen = { fullscreenImagePath = it },
+                            onOpenImageGallery = { paths, idx -> fullscreenGallery = paths to idx },
                             onSelectTag = { clickedTag ->
-                                selectedTag = if (selectedTag == clickedTag) null else clickedTag
-                                openedFromTagsList = false
+                                toggleTagFilter(clickedTag, fromTagsScreen = false)
                             },
                             onOpen = {
                                 editing = note
@@ -1872,7 +2100,7 @@ fun TagNoteApp(
                                 editorId = note.id
                                 editorPinned = note.pinned
                                 editorReminderAt = note.reminderAt
-                                editorImagePath = note.imagePath
+                                editorImagePaths = note.imagePaths
                                 editorAudioPath = note.audioPath
                                 savedStatus = "Сохранено"
                             },
@@ -1892,6 +2120,65 @@ fun TagNoteApp(
 }
 
 @Composable
+private fun ClickableHashtagText(
+    text: String,
+    style: TextStyle,
+    color: Color,
+    tagColor: Color,
+    onTagClick: (String) -> Unit,
+    onTextClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val annotated = remember(text, color, tagColor) {
+        buildAnnotatedString {
+            val regex = Regex("""#[\p{L}\p{N}_-]+""")
+            var lastIndex = 0
+            regex.findAll(text).forEach { match ->
+                if (match.range.first > lastIndex) {
+                    withStyle(SpanStyle(color = color)) {
+                        append(text.substring(lastIndex, match.range.first))
+                    }
+                }
+                val rawTag = match.value.lowercase()
+                pushStringAnnotation(tag = "hashtag", annotation = rawTag)
+                withStyle(SpanStyle(color = tagColor, fontWeight = FontWeight.SemiBold)) {
+                    append(match.value)
+                }
+                pop()
+                lastIndex = match.range.last + 1
+            }
+            if (lastIndex < text.length) {
+                withStyle(SpanStyle(color = color)) {
+                    append(text.substring(lastIndex))
+                }
+            }
+        }
+    }
+
+    var layoutResult by remember { mutableStateOf<TextLayoutResult?>(null) }
+
+    Text(
+        text = annotated,
+        style = style,
+        onTextLayout = { layoutResult = it },
+        modifier = modifier.pointerInput(annotated) {
+            detectTapGestures { offset ->
+                val layout = layoutResult
+                if (layout != null) {
+                    val pos = layout.getOffsetForPosition(offset)
+                    val tagAnn = annotated.getStringAnnotations("hashtag", pos, pos).firstOrNull()
+                    if (tagAnn != null) {
+                        onTagClick(tagAnn.item)
+                        return@detectTapGestures
+                    }
+                }
+                onTextClick()
+            }
+        }
+    )
+}
+
+@Composable
 private fun SwipeableNoteCard(
     note: Note,
     dark: Boolean,
@@ -1903,7 +2190,7 @@ private fun SwipeableNoteCard(
     audioDurationMs: Int,
     onTogglePlayAudio: (String) -> Unit,
     onSeekAudio: (Int) -> Unit,
-    onOpenImageFullscreen: (String) -> Unit,
+    onOpenImageGallery: (List<String>, Int) -> Unit,
     onSelectTag: (String) -> Unit,
     onOpen: () -> Unit,
     onTogglePin: () -> Unit,
@@ -1924,9 +2211,8 @@ private fun SwipeableNoteCard(
         MaterialTheme.colorScheme.surface
     }
 
-    val noteBitmap: ImageBitmap? = remember(note.imagePath) {
-        val p = note.imagePath
-        if (p != null && File(p).exists()) BitmapFactory.decodeFile(p)?.asImageBitmap() else null
+    val validImages = remember(note.imagePaths) {
+        note.imagePaths.filter { File(it).exists() }
     }
 
     Box(
@@ -1997,11 +2283,14 @@ private fun SwipeableNoteCard(
         ) {
             Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 12.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        text = highlightHashtags(note.text.ifBlank { "Медиа-заметка" }, MaterialTheme.colorScheme.primary),
-                        modifier = Modifier.weight(1f),
+                    ClickableHashtagText(
+                        text = note.text.ifBlank { "Медиа-заметка" },
                         style = MaterialTheme.typography.bodyLarge,
-                        color = primaryTextColor
+                        color = primaryTextColor,
+                        tagColor = MaterialTheme.colorScheme.primary,
+                        onTagClick = onSelectTag,
+                        onTextClick = onOpen,
+                        modifier = Modifier.weight(1f)
                     )
                     IconButton(onClick = onTogglePin) {
                         Icon(
@@ -2012,7 +2301,7 @@ private fun SwipeableNoteCard(
                     }
                 }
 
-                // Кликабельные хештеги карточки для быстрой фильтрации ленты
+                // Кликабельные плашки тегов карточки
                 val noteTags = note.tags()
                 if (noteTags.isNotEmpty()) {
                     Spacer(Modifier.height(4.dp))
@@ -2041,19 +2330,52 @@ private fun SwipeableNoteCard(
                     }
                 }
 
-                if (noteBitmap != null && note.imagePath != null) {
+                // Несколько картинок в карточке заметки
+                if (validImages.isNotEmpty()) {
                     Spacer(Modifier.height(8.dp))
-                    Image(
-                        bitmap = noteBitmap,
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(end = 8.dp)
-                            .height(150.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .clickable { onOpenImageFullscreen(note.imagePath) }
-                    )
+                    if (validImages.size == 1) {
+                        val bmp: ImageBitmap? = remember(validImages[0]) {
+                            BitmapFactory.decodeFile(validImages[0])?.asImageBitmap()
+                        }
+                        if (bmp != null) {
+                            Image(
+                                bitmap = bmp,
+                                contentDescription = null,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(end = 8.dp)
+                                    .height(150.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable { onOpenImageGallery(validImages, 0) }
+                            )
+                        }
+                    } else {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(end = 8.dp)
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            validImages.forEachIndexed { idx, imgPath ->
+                                val bmp: ImageBitmap? = remember(imgPath) {
+                                    BitmapFactory.decodeFile(imgPath)?.asImageBitmap()
+                                }
+                                if (bmp != null) {
+                                    Image(
+                                        bitmap = bmp,
+                                        contentDescription = null,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .size(width = 140.dp, height = 132.dp)
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .clickable { onOpenImageGallery(validImages, idx) }
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
 
                 if (note.audioPath != null && File(note.audioPath).exists()) {
