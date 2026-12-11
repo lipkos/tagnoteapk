@@ -15,6 +15,7 @@ import android.media.MediaPlayer
 import android.media.MediaRecorder
 import android.net.Uri
 import android.os.Build
+import android.service.quicksettings.TileService
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -382,6 +383,10 @@ class NotesDb(context: Context) :
 class AppPrefs(context: Context) {
     private val prefs = context.getSharedPreferences("tagnote_prefs", Context.MODE_PRIVATE)
 
+    var quickShadeTileEnabled: Boolean
+        get() = prefs.getBoolean("quick_shade_tile_enabled", false)
+        set(value) = prefs.edit().putBoolean("quick_shade_tile_enabled", value).apply()
+
     var darkTheme: Boolean
         get() = prefs.getBoolean("dark_theme", true)
         set(value) = prefs.edit().putBoolean("dark_theme", value).apply()
@@ -427,6 +432,10 @@ private fun probeAudioDurationMs(path: String): Int {
 }
 
 class MainActivity : ComponentActivity() {
+    companion object {
+        const val ACTION_QUICK_NOTE = "com.tagnote.app.ACTION_QUICK_NOTE"
+    }
+
     private lateinit var db: NotesDb
     private lateinit var prefs: AppPrefs
     private var exportText = ""
@@ -506,17 +515,54 @@ class MainActivity : ComponentActivity() {
 
     private val notifPermissionLauncher = registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
 
+    private fun setQuickShadeTileState(enabled: Boolean) {
+        try {
+            val comp = android.content.ComponentName(this, QuickNoteTileService::class.java)
+            val newState = if (enabled) {
+                PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+            } else {
+                PackageManager.COMPONENT_ENABLED_STATE_DISABLED
+            }
+            packageManager.setComponentEnabledSetting(
+                comp,
+                newState,
+                PackageManager.DONT_KILL_APP
+            )
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                try {
+                    TileService.requestListeningState(this, comp)
+                } catch (_: Exception) { }
+            }
+        } catch (_: Exception) { }
+    }
+
+    private var quickNoteTriggerKey by mutableIntStateOf(0)
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.action == ACTION_QUICK_NOTE) {
+            quickNoteTriggerKey++
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         db = NotesDb(this)
         prefs = AppPrefs(this)
         ReminderReceiver.ensureChannel(this)
+        setQuickShadeTileState(prefs.quickShadeTileEnabled)
+        TagNoteWidgetProvider.updateAllWidgets(this)
+        if (intent?.action == ACTION_QUICK_NOTE) {
+            quickNoteTriggerKey++
+        }
 
         setContent {
             var dark by remember { mutableStateOf(prefs.darkTheme) }
             var refreshKey by remember { mutableIntStateOf(0) }
             var wallpaperVersion by remember { mutableIntStateOf(0) }
             var autoBackupEnabled by remember { mutableStateOf(prefs.autoBackupEnabled) }
+            var quickShadeEnabled by remember { mutableStateOf(prefs.quickShadeTileEnabled) }
             var autoBackupUriStr by remember { mutableStateOf(prefs.autoBackupUri) }
             var wallpaperDim by remember { mutableFloatStateOf(prefs.wallpaperDim) }
 
@@ -593,6 +639,18 @@ class MainActivity : ComponentActivity() {
 
                     TagNoteApp(
                         db = db,
+                        quickNoteTriggerKey = quickNoteTriggerKey,
+                        quickShadeEnabled = quickShadeEnabled,
+                        onToggleQuickShade = { enabled ->
+                            prefs.quickShadeTileEnabled = enabled
+                            quickShadeEnabled = enabled
+                            setQuickShadeTileState(enabled)
+                            Toast.makeText(
+                                this@MainActivity,
+                                if (enabled) "Плитка «Новая заметка» включена в шторке" else "Плитка в шторке отключена",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        },
                         dark = dark,
                         hasWallpaper = wallpaperBitmap != null,
                         wallpaperDim = wallpaperDim,
@@ -666,6 +724,9 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun TagNoteApp(
     db: NotesDb,
+    quickNoteTriggerKey: Int,
+    quickShadeEnabled: Boolean,
+    onToggleQuickShade: (Boolean) -> Unit,
     dark: Boolean,
     hasWallpaper: Boolean,
     wallpaperDim: Float,
@@ -926,10 +987,29 @@ fun TagNoteApp(
     fun refresh(triggerBackup: Boolean = false) {
         notes = db.all()
         trashedNotes = db.trashed()
+        TagNoteWidgetProvider.updateAllWidgets(context)
         if (triggerBackup) onDataChanged()
     }
 
     LaunchedEffect(refreshKey) { refresh(false) }
+
+    LaunchedEffect(quickNoteTriggerKey) {
+        if (quickNoteTriggerKey > 0) {
+            stopPlayback()
+            showSettings = false
+            showTrash = false
+            showTags = false
+            val initial = if (selectedTags.isNotEmpty()) selectedTags.joinToString(" ") + " " else ""
+            editing = Note(-1, "", System.currentTimeMillis(), false, null, emptyList(), null)
+            editorValue = TextFieldValue(initial, TextRange(initial.length))
+            editorId = null
+            editorPinned = false
+            editorReminderAt = null
+            editorImagePaths = emptyList()
+            editorAudioPath = null
+            savedStatus = "Быстрая заметка"
+        }
+    }
 
     fun hasNoteContent(): Boolean {
         return editorValue.text.isNotBlank() || editorImagePaths.isNotEmpty() || editorAudioPath != null
@@ -1457,6 +1537,30 @@ fun TagNoteApp(
                             OutlinedButton(onClick = onChooseAutoBackupFile) {
                                 Text("Выбрать другой файл для перезаписи", color = primaryTextColor)
                             }
+                        }
+                    }
+                }
+
+                Card(
+                    shape = RoundedCornerShape(18.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                ) {
+                    Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text("Быстрая заметка из шторки", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = primaryTextColor)
+                                Text(
+                                    "Включает плитку «Новая заметка» в шторке быстрых настроек Android. После включения добавьте её кнопкой редактирования в шторке.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = secondaryTextColor
+                                )
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            Switch(
+                                checked = quickShadeEnabled,
+                                onCheckedChange = onToggleQuickShade
+                            )
                         }
                     }
                 }
